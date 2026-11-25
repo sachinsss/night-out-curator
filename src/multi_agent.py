@@ -682,9 +682,11 @@ class MultiAgentRunner:
         if not report["valid"]:
             rejected = rejected + [[stop["venue_id"] for stop in state["plan"].get("stops", [])]]
         assessment = tentative_assessment(state["plan"], state["scenario"]["constraints"], state["facts"], report)
-        status = "valid" if report["valid"] else "provisional" if assessment else "unresolved"
+        tentative = "uncertain" in assessment
+        status = "valid" if report["valid"] else "provisional" if tentative else "unresolved"
+        report["details"]["tentative_blocker"] = None if tentative or report["valid"] else assessment["blocker"]
         update = {"report": report, "rejected": rejected, "status": status,
-                  "uncertain": assessment["uncertain"] if assessment else [],
+                  "uncertain": assessment.get("uncertain", []),
                   "trace": self.event(state, "critic", report)}
         if status == "unresolved":
             reason = infeasible_reason(state["scenario"]["constraints"], state["facts"])
@@ -739,6 +741,7 @@ class MultiAgentRunner:
         trace = result.get("trace", [])
         attempts = [{"checks": event["observation"]["checks"],
                      "evidence_gaps": event["observation"]["details"].get("evidence_gaps", []),
+                     "tentative_blocker": event["observation"]["details"].get("tentative_blocker"),
                      "valid": event["observation"]["valid"]}
                     for event in trace if event["node"] == "critic"]
         enrichment = next((event["observation"] for event in trace if event["node"] == "enrichment"), [])

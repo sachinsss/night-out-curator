@@ -28,36 +28,38 @@ def tentative_assessment(plan, constraints, facts, report):
     """Decide whether an invalid plan is a usable *tentative* plan, and list exactly what is unverified.
 
     A plan is tentative only when nothing is contradicted: stops, hours and travel pass, no stop is known to
-    lack vegan options, and the budget is not known to be exceeded. Anything merely unknown is returned as an
-    uncertain claim for the person to confirm. Returns None when the plan is not tentative."""
+    lack vegan options, and the cheapest known prices do not already exceed the budget. Anything merely
+    unknown, or only possibly over budget by listing guidance, is returned as an uncertain claim for the person
+    to confirm. Returns {"uncertain": [...]} or {"blocker": code} when the plan is not tentative."""
     checks = report["checks"]
-    if report["valid"] or not all(passed for name, passed in checks.items() if name not in {"budget", "dietary"}):
-        return None
+    if report["valid"]:
+        return {"blocker": "already_valid"}
+    if not all(passed for name, passed in checks.items() if name not in {"budget", "dietary"}):
+        return {"blocker": "structure_hours_or_travel_failed"}
     venues = [facts.get(stop.get("venue_id")) for stop in plan.get("stops", [])]
     if not venues or not all(venues):
-        return None
+        return {"blocker": "incomplete_plan"}
     uncertain = []
     for index, venue in enumerate(venues):
         if constraints.get("vegan_required"):
             if venue.get("vegan") is False:
-                return None
+                return {"blocker": "known_non_vegan_stop"}
             if venue.get("vegan") is not True:
                 uncertain.append({"stop": index, "venue_id": venue["id"], "claim": "vegan",
                                   "note": "Vegan options are not verified; confirm with the venue."})
     budget = constraints.get("budget_pp")
     if budget is not None:
-        floors = [_price_floor(venue) for venue in venues]
-        if sum(floor for floor in floors if floor is not None) > budget:
-            return None
-        ceilings = [_price_ceiling(venue) for venue in venues]
-        if all(ceiling is not None for ceiling in ceilings):
-            if sum(ceilings) > budget:
-                return None
+        if sum(floor for floor in map(_price_floor, venues) if floor is not None) > budget:
+            return {"blocker": "known_prices_exceed_budget"}
         for index, venue in enumerate(venues):
             if venue.get("price_per_person") is None:
                 uncertain.append({"stop": index, "venue_id": venue["id"], "claim": "price",
                                   "note": "Exact price per person is not verified" +
                                           (" (listing guidance only)." if _price_ceiling(venue) is not None else " and no price guidance exists.")})
+        ceilings = [_price_ceiling(venue) for venue in venues]
+        if all(ceiling is not None for ceiling in ceilings) and sum(ceilings) > budget:
+            uncertain.append({"stop": None, "venue_id": None, "claim": "budget",
+                              "note": f"Price guidance tops out at ${sum(ceilings):g} per person, which could exceed the ${budget:g} budget."})
     return {"uncertain": uncertain}
 
 

@@ -109,7 +109,9 @@ class TentativeAssessmentTests(unittest.TestCase):
                 "a": {"id": "a", "category": "cafe", "vegan": None, **(after or {})}}
 
     def assess(self, facts, report=None, constraints=None):
-        return tentative_assessment(self.PLAN, constraints or self.CONSTRAINTS, facts, report or self.report())
+        result = tentative_assessment(self.PLAN, constraints or self.CONSTRAINTS, facts, report or self.report())
+        self.blocker = result.get("blocker")
+        return result if "uncertain" in result else None
 
     def test_unknown_diet_and_price_are_flagged_not_failed(self):
         result = self.assess(self.facts())
@@ -122,9 +124,18 @@ class TentativeAssessmentTests(unittest.TestCase):
     def test_known_price_over_budget_is_never_tentative(self):
         self.assertIsNone(self.assess(self.facts(dinner={"price_per_person": 45})))
 
-    def test_guidance_ceiling_over_budget_is_not_tentative(self):
-        facts = self.facts(dinner={"price_range_pp": {"low": 20, "high": 30}}, after={"price_range_pp": {"low": 5, "high": 15}})
-        self.assertIsNone(self.assess(facts))
+    def test_guidance_ceiling_over_budget_is_flagged_not_rejected(self):
+        facts = self.facts(dinner={"price_range_pp": {"low": 20, "high": 35}}, after={"price_range_pp": {"low": 5, "high": 15}})
+        result = self.assess(facts)
+        self.assertIn("budget", {item["claim"] for item in result["uncertain"]})
+
+    def test_blocker_names_the_reason(self):
+        self.assess(self.facts(after={"vegan": False}))
+        self.assertEqual(self.blocker, "known_non_vegan_stop")
+        self.assess(self.facts(dinner={"price_per_person": 45}))
+        self.assertEqual(self.blocker, "known_prices_exceed_budget")
+        self.assess(self.facts(), self.report(hours=False))
+        self.assertEqual(self.blocker, "structure_hours_or_travel_failed")
 
     def test_failed_hours_or_travel_is_never_tentative(self):
         self.assertIsNone(self.assess(self.facts(), self.report(hours=False)))
