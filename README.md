@@ -106,10 +106,15 @@ Maps demo key can be used for its supported test APIs; keep it separate from Gem
 Select an outing date so Google hours are evaluated at the requested local time.
 Google-source plans use Google walking routes; weather remains a bundled sample.
 
-Google price ranges and tiers are guidance, not exact meal quotes. A plan can be
-**provisional** when the upper guidance range fits the cap but exact cost is unverified;
-its exact-budget check remains false. Vegetarian indicators never establish vegan
-suitability. Dietary requests with insufficient menu evidence remain unresolved.
+Google price ranges and tiers are guidance, not exact meal quotes. A plan is
+**provisional** (shown as a tentative plan) when nothing is contradicted but some
+claims are unverified: stops, hours and travel pass, no stop is known to lack vegan
+options, and the budget is not known to be exceeded. The result lists every
+unverified claim in `uncertain` (for example "vegan options not verified; confirm with
+the venue"), the exact-budget and dietary checks stay false, and it still counts as a
+hard-constraint miss in metrics. A stop known to be non-vegan, known prices over the
+budget, or failed hours/travel make the plan **unresolved**. Vegetarian indicators
+never establish vegan suitability.
 Google results use Google Maps attribution and links, not the OpenStreetMap panel.
 Raw Google Places JSON export is disabled; CLI Google output is restricted to metrics
 and check outcomes. No user photos or reviews are requested with the demo key.

@@ -221,7 +221,10 @@ function renderResult(result) {
     const failed = Object.entries(result.report?.checks || {}).filter(([,passed]) => !passed).map(([name]) => labels[name] || name);
     byId('caveats').textContent = `Could not verify: ${failed.join(', ') || 'a complete plan'}. Missing evidence or failed constraints prevented approval. Last candidates are not recommendations.`;
   }
-  if(provisional) byId('caveats').textContent = 'Provisional plan: price guidance fits the maximum, but the exact meal bill is not verified. Tax, tip, selected dishes and availability may change the total.';
+  if(provisional) {
+    const notes = (result.uncertain || []).map(item => `${facts[item.venue_id]?.name || item.venue_id}: ${item.note}`);
+    byId('caveats').textContent = `Tentative plan. Not verified: ${notes.length ? notes.join(' ') : 'the exact meal bill.'} Tax, tip, selected dishes and availability may change the total.`;
+  }
   document.querySelector('.source-note span').textContent = live ? 'Live provider listings; website facts may be incomplete' : 'Bundled annotated venue snapshot';
   if(result.candidates) renderCatalog({venues:result.candidates,provider:result.restricted_content ? 'google' : undefined,source:live ? result.candidates[0]?.source || 'Live provider' : 'Fixture catalog',area:result.scenario?.constraints?.area,returned_count:result.candidates.length,coverage_note:live ? 'Bounded discovery results; not exhaustive.' : 'Archived annotations, not verified live data.'});
   const conditions = result.weather || {};

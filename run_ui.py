@@ -57,6 +57,8 @@ def run_request(payload, on_progress=None):
     scenario = {"name": "browser_run", "request": text, "constraints": constraints}
     runner = MultiAgentRunner(mock=request.mock, max_attempts=request.max_attempts, live_discovery=data_mode == "live")
     result = runner.run(scenario, on_progress=on_progress)
+    if result.get("failure_reason") == "time_budget_exhausted":
+        raise TimeoutError(result["failure_detail"])
     result["display_source"] = "New run"
     return result
 

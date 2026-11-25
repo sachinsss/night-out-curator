@@ -2,8 +2,92 @@
 from eval.evaluate import GT, _haversine
 
 
+CATEGORIES = {"dinner": {"restaurant"}, "after": {"bar", "dessert", "cafe"},
+              "bar": {"bar"}, "dessert": {"dessert"}, "cafe": {"cafe"}}
+
+
 def requested_types(constraints):
     return constraints.get("stop_types", ["dinner", "after"])
+
+
+def _price_floor(venue):
+    """Lowest per-person price we have any evidence for (exact price first, then listing guidance)."""
+    if venue.get("price_per_person") is not None:
+        return venue["price_per_person"]
+    return (venue.get("price_range_pp") or {}).get("low")
+
+
+def _price_ceiling(venue):
+    """Highest per-person price we have evidence for (exact price first, then the top of listing guidance)."""
+    if venue.get("price_per_person") is not None:
+        return venue["price_per_person"]
+    return (venue.get("price_range_pp") or {}).get("high")
+
+
+def tentative_assessment(plan, constraints, facts, report):
+    """Decide whether an invalid plan is a usable *tentative* plan, and list exactly what is unverified.
+
+    A plan is tentative only when nothing is contradicted: stops, hours and travel pass, no stop is known to
+    lack vegan options, and the budget is not known to be exceeded. Anything merely unknown is returned as an
+    uncertain claim for the person to confirm. Returns None when the plan is not tentative."""
+    checks = report["checks"]
+    if report["valid"] or not all(passed for name, passed in checks.items() if name not in {"budget", "dietary"}):
+        return None
+    venues = [facts.get(stop.get("venue_id")) for stop in plan.get("stops", [])]
+    if not venues or not all(venues):
+        return None
+    uncertain = []
+    for index, venue in enumerate(venues):
+        if constraints.get("vegan_required"):
+            if venue.get("vegan") is False:
+                return None
+            if venue.get("vegan") is not True:
+                uncertain.append({"stop": index, "venue_id": venue["id"], "claim": "vegan",
+                                  "note": "Vegan options are not verified; confirm with the venue."})
+    budget = constraints.get("budget_pp")
+    if budget is not None:
+        floors = [_price_floor(venue) for venue in venues]
+        if sum(floor for floor in floors if floor is not None) > budget:
+            return None
+        ceilings = [_price_ceiling(venue) for venue in venues]
+        if all(ceiling is not None for ceiling in ceilings):
+            if sum(ceilings) > budget:
+                return None
+        for index, venue in enumerate(venues):
+            if venue.get("price_per_person") is None:
+                uncertain.append({"stop": index, "venue_id": venue["id"], "claim": "price",
+                                  "note": "Exact price per person is not verified" +
+                                          (" (listing guidance only)." if _price_ceiling(venue) is not None else " and no price guidance exists.")})
+    return {"uncertain": uncertain}
+
+
+def infeasible_reason(constraints, facts):
+    """Return (code, detail) when no itinerary over these candidates can meet a hard constraint, else None.
+
+    Only reasons a re-plan cannot fix are reported: a stop type with no candidate, no candidate with
+    evidence of vegan options, or a cheapest-possible total above the budget. Unknown facts count as
+    missing evidence, never as a pass."""
+    types = requested_types(constraints)
+    pool = list(facts.values())
+    pools = [[venue for venue in pool if venue.get("category") in CATEGORIES.get(kind, {kind})] for kind in types]
+    for kind, venues in zip(types, pools):
+        if not venues:
+            return ("no_candidates", f"No candidate venues were found for the '{kind}' stop.")
+    if constraints.get("vegan_required"):
+        pools = [[venue for venue in venues if venue.get("vegan") is True] for venues in pools]
+        for kind, venues in zip(types, pools):
+            if not venues:
+                return ("vegan_unverified",
+                        f"None of the candidate venues for the '{kind}' stop has evidence of vegan options.")
+    floors = []
+    for venues in pools:
+        prices = [price for price in map(_price_floor, venues) if price is not None]
+        floors.append(min(prices) if prices else None)
+    budget = constraints.get("budget_pp")
+    if budget is not None and all(floor is not None for floor in floors) and sum(floors) > budget:
+        return ("budget_unattainable",
+                f"Even the cheapest known options total about ${sum(floors):g} per person, above the ${budget:g} budget.")
+    return None
 
 
 def verify(plan, constraints, facts=None):
@@ -12,8 +96,7 @@ def verify(plan, constraints, facts=None):
     types = requested_types(constraints)
     venues = [facts.get(stop.get("venue_id")) for stop in stops]
     complete = len(stops) == len(types) and bool(stops) and all(venues)
-    categories = {"dinner": {"restaurant"}, "after": {"bar", "dessert", "cafe"},
-                  "bar": {"bar"}, "dessert": {"dessert"}, "cafe": {"cafe"}}
+    categories = CATEGORIES
     structure = bool(complete and len({stop.get("venue_id") for stop in stops}) == len(stops)
                      and all(venue["category"] in categories.get(kind, {kind})
                              for venue, kind in zip(venues, types)))
@@ -29,6 +112,16 @@ def verify(plan, constraints, facts=None):
         total = sum(venue.get("price_per_person", float("inf")) for venue in venues)
         checks["budget"] = total <= constraints["budget_pp"]
         details["total_pp"] = total if total != float("inf") else None
+        gaps = []
+        for index, venue in enumerate(venues):
+            missing = []
+            if constraints.get("vegan_required") and venue.get("vegan") is not True:
+                missing.append("vegan_false" if venue.get("vegan") is False else "vegan_unknown")
+            if venue.get("price_per_person") is None:
+                missing.append("price_unknown")
+            if missing:
+                gaps.append({"stop": index, "missing": missing})
+        details["evidence_gaps"] = gaps
         checks["dietary"] = not constraints.get("vegan_required") or all(
             venue.get("vegan") is True for venue in venues)
         interval = constraints.get("stop_interval_hours", 2)
