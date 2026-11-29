@@ -105,3 +105,23 @@ class HTTPBoundaryTests(unittest.TestCase):
         self.assertEqual(events[0]["type"], "progress")
         self.assertEqual(events[-1]["type"], "result")
         self.assertTrue(events[-1]["result"]["report"]["valid"])
+    def post(self, payload):
+        request = urllib.request.Request(self.url + "/api/run", data=json.dumps(payload).encode(),
+                                         headers={"Content-Type": "application/json", "Accept": "application/x-ndjson"})
+        return urllib.request.urlopen(request)
+
+    def mismatched(self):
+        return {"request": "Dinner and then dessert afterwards at 7pm", "stop_types": ["dinner"], "budget_pp": 40,
+                "party_size": 2, "target_hour": 19, "max_walk_m": 1200, "mock": True}
+
+    def test_mismatched_request_is_stopped_with_reasons(self):
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.post(self.mismatched())
+        self.assertEqual(caught.exception.code, 422)
+        body = json.load(caught.exception)
+        self.assertIn("stop_types", [item["field"] for item in body["mismatches"]])
+
+    def test_mismatch_can_be_confirmed_and_then_runs(self):
+        with self.post({**self.mismatched(), "confirm_mismatch": True}) as response:
+            events = [json.loads(line) for line in response]
+        self.assertEqual(events[-1]["type"], "result")

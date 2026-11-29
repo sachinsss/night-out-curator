@@ -115,6 +115,11 @@ the venue"), the exact-budget and dietary checks stay false, and it still counts
 hard-constraint miss in metrics. A stop known to be non-vegan, known prices over the
 budget, or failed hours/travel make the plan **unresolved**. Vegetarian indicators
 never establish vegan suitability.
+Before planning, the browser app compares the request text with the form (stops, vegan,
+budget, party size, start time, cuisine) and stops with a plain list of disagreements;
+pressing the button again plans with the form values. Every unsuccessful or tentative
+run carries an `explanation` (headline, reasons, next steps), for example when no
+vegan-verified venue exists for a stop. Both checks are rule based, not model based.
 Google results use Google Maps attribution and links, not the OpenStreetMap panel.
 Raw Google Places JSON export is disabled; CLI Google output is restricted to metrics
 and check outcomes. No user photos or reviews are requested with the demo key.

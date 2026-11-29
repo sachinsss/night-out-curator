@@ -30,7 +30,7 @@ def main():
                          time_budget_s=args.time_budget).run(scenario)
     if result.get("restricted_content"):
         result = {"status": result["status"], "metrics": result["metrics"],
-                  "checks": result["report"]["checks"], "uncertain": result.get("uncertain", []),
+                  "checks": result["report"]["checks"], "uncertain": result.get("uncertain", []), "explanation": result.get("explanation"),
                   "failure_reason": result.get("failure_reason"),
                   "failure_detail": result.get("failure_detail"), "diagnostics": result["diagnostics"],
                   "note": "Raw Google Maps content omitted from saved output."}

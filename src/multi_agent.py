@@ -25,6 +25,7 @@ from eval.evaluate import _haversine
 from eval.itinerary import CATEGORIES, infeasible_reason, requested_types, tentative_assessment, verify
 from tools import DATA, search_venues, walk_route, transit, weather
 from discovery import discover_venues
+from explain import explain_result
 from google_maps import PHOENIX, google_best_leg, google_discovery
 
 
@@ -732,6 +733,7 @@ class MultiAgentRunner:
                              "reasoning_tokens": sum(call["reasoning_tokens"] for call in self.call_log),
                              "node_seconds": dict(self.node_seconds), "calls": list(self.call_log)}
         result["diagnostics"] = self.diagnostics(result)
+        result["explanation"] = explain_result(result)
         restricted = any(venue.get("provider") == "google" for venue in result["candidates"])
         return {**result, "data_mode": "live" if self.live_discovery else "fixture", "restricted_content": restricted}
 

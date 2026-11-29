@@ -17,6 +17,7 @@ ROOT = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "src"))
 load_dotenv(ROOT / ".env")
 from multi_agent import MultiAgentRunner
+from explain import request_mismatches
 from discovery import AREAS, DiscoveryError, discover_venues, requested_cuisine
 from tools import search_venues
 from google_maps import PHOENIX, google_discovery
@@ -153,6 +154,12 @@ class UIHandler(BaseHTTPRequestHandler):
         except (ValueError, ValidationError):
             self.reply(400, {"error": "Check the requested stops, budget, time and party size."})
             return
+        if self.path == "/api/run" and not payload.get("confirm_mismatch"):
+            problems = request_mismatches(payload.get("request", ""), payload)
+            if problems:
+                self.reply(422, {"error": "Your request text and the form disagree. Fix them, or press the button again to plan with the form values.",
+                                 "mismatches": problems})
+                return
         if not RUN_LOCK.acquire(blocking=False):
             self.reply(409, {"error": "Another run is in progress. Try again after it finishes."})
             return

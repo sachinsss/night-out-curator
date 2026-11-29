@@ -101,14 +101,21 @@ byId('walk').addEventListener('input', () => { byId('walk-label').textContent = 
 document.querySelectorAll('input[name=mode]').forEach((input) => input.addEventListener('change', () => { byId('billing-note').textContent = input.value === 'mock' ? 'Deterministic test mode. No LLM calls.' : 'Real model calls may incur AWS charges.'; if(input.value === 'mock') byId('data-mode').value = 'fixture'; }));
 for (const field of ['search-area','search-radius']) byId(field).addEventListener('change', () => { byId('area-summary').innerHTML = `${escapeHtml(byId('search-area').selectedOptions[0].textContent)}<small>${Number(byId('search-radius').value) / 1000} km search radius</small>`; });
 
+let confirmMismatch = false;
+byId('plan-form').addEventListener('input', () => { confirmMismatch = false; });
+
 function formPayload() {
-  return {request:byId('request').value,cuisine:byId('cuisine').value,venue_provider:byId('venue-provider').value,outing_date:byId('outing-date').value,stop_types:[...requestedStops],budget_pp:Number(byId('budget').value),party_size:Number(byId('party').value),target_hour:Number(byId('hour').value),max_walk_m:Number(byId('walk').value),allow_transit:byId('transit').checked,mood:byId('mood').value,vegan_required:byId('vegan').checked,mock:document.querySelector('input[name=mode]:checked').value === 'mock',max_attempts:Number(byId('attempts').value),data_mode:byId('data-mode').value,search_area:byId('search-area').value,radius_m:Number(byId('search-radius').value),candidate_limit:Number(byId('candidate-limit').value)};
+  return {confirm_mismatch:confirmMismatch,request:byId('request').value,cuisine:byId('cuisine').value,venue_provider:byId('venue-provider').value,outing_date:byId('outing-date').value,stop_types:[...requestedStops],budget_pp:Number(byId('budget').value),party_size:Number(byId('party').value),target_hour:Number(byId('hour').value),max_walk_m:Number(byId('walk').value),allow_transit:byId('transit').checked,mood:byId('mood').value,vegan_required:byId('vegan').checked,mock:document.querySelector('input[name=mode]:checked').value === 'mock',max_attempts:Number(byId('attempts').value),data_mode:byId('data-mode').value,search_area:byId('search-area').value,radius_m:Number(byId('search-radius').value),candidate_limit:Number(byId('candidate-limit').value)};
 }
 
 async function readRunResponse(response) {
   if (!response.ok || !response.headers.get('content-type')?.includes('application/x-ndjson')) {
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error || 'Request failed.');
+    if (!response.ok) {
+      const failure = new Error(data.error || 'Request failed.');
+      failure.mismatches = data.mismatches;
+      throw failure;
+    }
     return data;
   }
   const reader = response.body.getReader();
@@ -219,9 +226,12 @@ function renderResult(result) {
   byId('caveats').textContent = valid ? `${live ? 'Live listings and extracted website facts' : 'Annotated fixture data'}; fixed arrival intervals and straight-line travel. Current availability and party capacity are not independently verified.` : 'The planning budget was exhausted or evidence was insufficient. Last candidates are not recommendations.';
   if (!valid) {
     const failed = Object.entries(result.report?.checks || {}).filter(([,passed]) => !passed).map(([name]) => labels[name] || name);
-    byId('caveats').textContent = `Could not verify: ${failed.join(', ') || 'a complete plan'}. Missing evidence or failed constraints prevented approval. Last candidates are not recommendations.`;
+    const why = result.explanation;
+    byId('caveats').textContent = why
+      ? `${why.headline} ${why.reasons.join(' ')} ${why.next_steps.join(' ')}${why.kind === 'tentative' ? '' : ' Last candidates are not recommendations.'}`
+      : `Could not verify: ${failed.join(', ') || 'a complete plan'}. Missing evidence or failed constraints prevented approval. Last candidates are not recommendations.`;
   }
-  if(provisional) {
+  if(provisional && !result.explanation) {
     const notes = (result.uncertain || []).map(item => `${facts[item.venue_id]?.name || item.venue_id}: ${item.note}`);
     byId('caveats').textContent = `Tentative plan. Not verified: ${notes.length ? notes.join(' ') : 'the exact meal bill.'} Tax, tip, selected dishes and availability may change the total.`;
   }
@@ -279,9 +289,15 @@ byId('plan-form').addEventListener('submit', async (event) => {
     showView('plan');
     if (window.innerWidth < 720) byId('result-title').scrollIntoView({behavior:'smooth',block:'start'});
   } catch (error) {
-    byId('error-banner').textContent = error.name === 'AbortError' ? 'No completed response within three minutes. Try a narrower search or fewer stops.' : error.message;
+    if (error.mismatches?.length) {
+      confirmMismatch = true;
+      byId('error-banner').textContent = `${error.message} ${error.mismatches.map((item) => item.message).join(' ')}`;
+      byId('run-status').textContent = 'Check your request';
+    } else {
+      byId('error-banner').textContent = error.name === 'AbortError' ? 'No completed response within three minutes. Try a narrower search or fewer stops.' : error.message;
+      byId('run-status').textContent = 'Run failed';
+    }
     byId('error-banner').hidden = false;
-    byId('run-status').textContent = 'Run failed';
   } finally {
     clearInterval(timer);
     clearTimeout(requestTimeout);

@@ -512,6 +512,19 @@ class CriticTentativeStatusTests(unittest.TestCase):
         self.assertEqual(update["uncertain"], [])
 
 
+class ExplanationInRunTests(unittest.TestCase):
+    def test_run_carries_a_plain_language_explanation(self):
+        datasets = json.loads((ROOT / "eval" / "pilot_scenarios.json").read_text())
+        scenario = json.loads(json.dumps(datasets["standard"][0]))
+        valid = MultiAgentRunner(mock=True).run(scenario)
+        self.assertIsNone(valid["explanation"])
+        scenario["constraints"]["budget_pp"] = 1
+        impossible = MultiAgentRunner(mock=True).run(scenario)
+        self.assertEqual(impossible["status"], "unresolved")
+        self.assertIn(impossible["explanation"]["kind"], {"impossible", "unresolved"})
+        self.assertTrue(impossible["explanation"]["reasons"] and impossible["explanation"]["next_steps"])
+
+
 class VeganSnippetTests(unittest.TestCase):
     def test_snippet_shows_context_and_is_short(self):
         text = "x " * 300 + "We offer Vegan tacos on request only " + "y " * 300
