@@ -18,7 +18,7 @@ from dotenv import load_dotenv
 
 load_dotenv(ROOT / ".env")
 from google_maps import google_discovery
-from multi_agent import EvidenceStore, PageText, complete_shortlist, menu_links
+from multi_agent import MAX_PAGE_BYTES, EvidenceStore, PageText, complete_shortlist, menu_links
 from eval.itinerary import requested_types
 
 MENU_PLATFORMS = ("toasttab", "order.online", "doordash", "ubereats", "grubhub", "chownow", "popmenu", "getsauce",
@@ -57,7 +57,12 @@ def main():
                 row.update(html_bytes=len(html), visible_chars=len(visible), scripts=scripts, json_ld="ld+json" in lower_html,
                            vegan_in_visible=len(re.findall("vegan", visible, re.I)), vegan_anywhere_in_html=len(re.findall("vegan", html, re.I)),
                            dollar_in_visible=len(re.findall(r"\$\s?\d", visible)), menu_links=len(menus), platforms=hosts)
-                if row["vegan_in_visible"]:
+                page = store.fetch_webpage(url)  # the app's own path: follows up to two menu pages
+                row.update(capped=len(html.encode("utf-8", errors="replace")) >= MAX_PAGE_BYTES, pages_read=page["pages_read"],
+                           text_chars=len(page["text"]), mentions=page["mentions"])
+                if page["mentions"].get("vegan"):
+                    row["why"] = "vegan mentioned across the pages the app reads (extractable)"
+                elif row["vegan_in_visible"]:
                     row["why"] = "vegan mentioned in visible text (extractable)"
                 elif row["vegan_anywhere_in_html"]:
                     row["why"] = "vegan appears only in page scripts/data (hidden from plain text extraction)"

@@ -115,6 +115,10 @@ the venue"), the exact-budget and dietary checks stay false, and it still counts
 hard-constraint miss in metrics. A stop known to be non-vegan, known prices over the
 budget, or failed hours/travel make the plan **unresolved**. Vegetarian indicators
 never establish vegan suitability.
+Page reading: venue pages are read up to 2 MB (many sites inline hundreds of KB of scripts before
+any visible text; the old 200 KB cap cut the menu text off). `python3 scripts/check_pages.py` explains,
+per venue, why a website yielded no diet or price evidence.
+
 Diet-aware discovery: when a vegan diet is required, Google discovery also runs a "vegan friendly"
 search per stop type (one extra Places request each), flags those venues `diet_search_hit`, and the
 shortlist prefers them, since diet-focused listings are likelier to publish menus we can verify.

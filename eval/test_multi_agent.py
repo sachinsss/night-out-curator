@@ -659,6 +659,31 @@ class RepairRepeatTests(unittest.TestCase):
         self.assertIs(MultiAgentRunner.repair_repeat(plan, self.state([[]]), self.CONSTRAINTS), plan)
 
 
+class PageSizeTests(unittest.TestCase):
+    def test_large_pages_are_read_beyond_the_old_200kb_cap(self):
+        total = 900_000
+        body = b"<html><script>" + b"x" * (total - 60) + b"</script><body>Vegan menu</body></html>"
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, limit):
+                return body[:limit]
+
+        class Opener:
+            def open(self, request, timeout):
+                return Response()
+
+        store = EvidenceStore(live=True)
+        with patch.object(store, "validate_public_url"), patch("multi_agent.urllib.request.build_opener", return_value=Opener()):
+            html = store.read_once("https://venue.example/")
+        self.assertIn("Vegan menu", html)
+
+
 class DiscoveryDietTests(unittest.TestCase):
     def run_discovery(self, vegan_required):
         runner = MultiAgentRunner(mock=True)

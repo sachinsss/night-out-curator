@@ -97,6 +97,9 @@ class PageText(HTMLParser):
                 self.open_link["text"] += data
 
 
+MAX_PAGE_BYTES = 2_000_000  # modern sites inline hundreds of KB of scripts and styles before any visible text
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, request, response, code, message, headers, new_url):
         return None
@@ -127,7 +130,7 @@ class EvidenceStore:
         self.validate_public_url(url)
         request = urllib.request.Request(url, headers={"User-Agent": "night-out-curator/0.2"})
         with urllib.request.build_opener(NoRedirect).open(request, timeout=10) as response:
-            return response.read(200_000).decode("utf-8", errors="replace")
+            return response.read(MAX_PAGE_BYTES).decode("utf-8", errors="replace")
 
     def read_site_page(self, url):
         """Read a venue page, upgrading http to https and following up to 3 redirects that stay on the same site.
