@@ -1,5 +1,6 @@
 """Hybrid LangGraph planner. Mock mode is a deterministic integration test, not an LLM."""
 import itertools
+import io
 import json
 import ipaddress
 import os
@@ -97,6 +98,8 @@ class PageText(HTMLParser):
                 self.open_link["text"] += data
 
 
+MAX_PDF_BYTES = 8_000_000
+MAX_PDF_PAGES = 8
 MAX_PAGE_BYTES = 2_000_000  # modern sites inline hundreds of KB of scripts and styles before any visible text
 
 
@@ -130,7 +133,10 @@ class EvidenceStore:
         self.validate_public_url(url)
         request = urllib.request.Request(url, headers={"User-Agent": "night-out-curator/0.2"})
         with urllib.request.build_opener(NoRedirect).open(request, timeout=10) as response:
-            return response.read(MAX_PAGE_BYTES).decode("utf-8", errors="replace")
+            data = response.read(MAX_PAGE_BYTES)
+            if data[:5] == b"%PDF-":  # many venues publish the menu only as a PDF
+                return pdf_text(data + response.read(MAX_PDF_BYTES - len(data)))
+            return data.decode("utf-8", errors="replace")
 
     def read_site_page(self, url):
         """Read a venue page, upgrading http to https and following up to 3 redirects that stay on the same site.
@@ -236,7 +242,17 @@ def same_site(first, second):
 
 
 MENU_WORDS = ("menu", "food", "dinner", "dining", "vegan", "plant", "eat", "drink", "order")
-SKIP_SUFFIXES = (".pdf", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".zip")
+SKIP_SUFFIXES = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".zip")
+
+
+def pdf_text(data):
+    """Plain text of the first pages of a PDF menu; empty when it cannot be read (scanned image, damaged, encrypted)."""
+    try:
+        from pypdf import PdfReader
+        reader = PdfReader(io.BytesIO(data))
+        return " ".join((page.extract_text() or "") for page in reader.pages[:MAX_PDF_PAGES])
+    except Exception:
+        return ""
 
 
 def menu_links(base_url, links, limit=2):
@@ -564,6 +580,9 @@ class MultiAgentRunner:
                 selected_ids = set()
                 events.append({"error": "ShortlistUnavailable", "reason": type(error).__name__,
                                "detail": safe_detail(error), "note": "venue facts remain unverified"})
+        constraints = state["scenario"]["constraints"]
+        if self.live_discovery and selected_ids and constraints.get("vegan_required"):
+            selected_ids = selected_ids | self.screen_for_diet(state["candidates"], selected_ids, constraints)
         venues = [venue for venue in state["candidates"] if selected_ids is None or venue["id"] in selected_ids]
         if venues:
             pool = ThreadPoolExecutor(max_workers=max(1, min(self.enrichment_workers, len(venues))))
@@ -578,6 +597,29 @@ class MultiAgentRunner:
             shortlisted = {venue_id: venue for venue_id, venue in facts.items() if venue_id in selected_ids}
             facts = shortlisted or facts
         return {"facts": facts, "trace": self.event(state, "enrichment", events)}
+
+    def screen_for_diet(self, candidates, selected_ids, constraints, extra=12, keep=4):
+        """Fetch the pages of more candidates (no model calls) and keep those that mention a vegan diet at all.
+
+        Which venues a model happens to shortlist varies, but a page that never says 'vegan' cannot support a vegan
+        claim, so screening by page text finds the venues worth a model extraction call."""
+        wider = complete_shortlist(selected_ids, candidates, constraints, size=len(selected_ids) + extra)
+        chosen = [venue for venue in candidates if venue["id"] in wider - selected_ids and venue.get("website")]
+
+        def mentions_vegan(venue):
+            try:
+                return bool(self.store.fetch_webpage(venue["website"])["mentions"]["vegan"])
+            except (OSError, ValueError):
+                return False
+
+        if not chosen:
+            return set()
+        pool = ThreadPoolExecutor(max_workers=max(1, min(self.enrichment_workers, len(chosen))))
+        try:
+            flags = list(pool.map(mentions_vegan, chosen))
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        return {venue["id"] for venue, hit in zip(chosen, flags) if hit}
 
     def enrich_venue(self, state, venue):
         """Evidence check for one venue; returns (facts_record, trace_event). Safe to run in a worker thread."""

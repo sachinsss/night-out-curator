@@ -119,6 +119,14 @@ Page reading: venue pages are read up to 2 MB (many sites inline hundreds of KB 
 any visible text; the old 200 KB cap cut the menu text off). `python3 scripts/check_pages.py` explains,
 per venue, why a website yielded no diet or price evidence.
 
+PDF menus: a menu linked as a PDF is read (first 8 pages, up to 8 MB, text only via `pypdf`);
+scanned or image-only PDFs give no text and stay unverified.
+
+Evidence-first screening: when a vegan diet is required, the pages of up to 12 more candidates are fetched
+without any model call, and those whose pages mention vegan or plant-based dishes (at most a few) are
+added to the venues sent for extraction, so the result does not depend on which venues the shortlist
+model happened to choose. Vegan claims still need a quote found in the page text.
+
 Diet-aware discovery: when a vegan diet is required, Google discovery also runs a "vegan friendly"
 search per stop type (one extra Places request each), flags those venues `diet_search_hit`, and the
 shortlist prefers them, since diet-focused listings are likelier to publish menus we can verify.

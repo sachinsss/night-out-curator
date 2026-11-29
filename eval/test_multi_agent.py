@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
-from multi_agent import EvidenceStore, MultiAgentRunner, PageText, complete_shortlist, menu_links, vegan_claim_supported, vegan_snippet
+from multi_agent import (EvidenceStore, MultiAgentRunner, PageText, complete_shortlist, menu_links, pdf_text,
+                         vegan_claim_supported, vegan_snippet)
 from multi_agent import (Plan, Shortlist, VenueFacts, deterministic_plan, estimate_cost, fetch_error_code, fixture_facts,
                          focused_text, llm_view, page_mentions, safe_detail, same_site, shortlist_view, upgrade_to_https)
 
@@ -659,6 +660,94 @@ class RepairRepeatTests(unittest.TestCase):
         self.assertIs(MultiAgentRunner.repair_repeat(plan, self.state([[]]), self.CONSTRAINTS), plan)
 
 
+MENU_PDF = (b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+            b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj\n"
+            b"4 0 obj<</Length 44>>stream\nBT /F1 12 Tf 20 100 Td (Vegan curry 14) Tj ET\nendstream endobj\n"
+            b"5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\ntrailer<</Root 1 0 R/Size 6>>\nstartxref\n0\n%%EOF\n")
+
+
+class PdfMenuTests(unittest.TestCase):
+    def test_pdf_menu_text_is_extracted(self):
+        self.assertIn("Vegan curry", pdf_text(MENU_PDF))
+
+    def test_unreadable_pdf_gives_no_text_instead_of_an_error(self):
+        self.assertEqual(pdf_text(b"%PDF-1.4 not really a pdf"), "")
+
+    def test_a_pdf_response_is_read_as_a_pdf_not_decoded_as_text(self):
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def __init__(self):
+                self.rest = MENU_PDF
+
+            def read(self, limit):
+                chunk, self.rest = self.rest[:limit], self.rest[limit:]
+                return chunk
+
+        class Opener:
+            def open(self, request, timeout):
+                return Response()
+
+        store = EvidenceStore(live=True)
+        with patch.object(store, "validate_public_url"), patch("multi_agent.urllib.request.build_opener", return_value=Opener()):
+            text = store.read_once("https://venue.example/menu.pdf")
+        self.assertIn("Vegan curry", text)
+        self.assertNotIn("%PDF", text)
+
+
+class DietScreeningTests(unittest.TestCase):
+    CONSTRAINTS = {"stop_types": ["dinner"], "vegan_required": True, "area": {"lat": 33.4, "lon": -111.9}}
+
+    def candidates(self):
+        return [{"id": f"r{i}", "name": f"R{i}", "category": "restaurant", "website": f"https://r{i}.example/",
+                 "lat": 33.4, "lon": -111.9 + i * 0.001} for i in range(8)]
+
+    def runner(self, pages):
+        runner = MultiAgentRunner(mock=True)
+
+        class Store:
+            def fetch_webpage(self, url):
+                value = pages[url]
+                if isinstance(value, Exception):
+                    raise value
+                return {"mentions": {"vegan": value}}
+
+        runner.store = Store()
+        return runner
+
+    def test_only_unselected_venues_whose_pages_mention_vegan_are_added(self):
+        pages = {f"https://r{i}.example/": i in {5, 6} for i in range(8)}
+        found = self.runner(pages).screen_for_diet(self.candidates(), {"r0", "r1"}, self.CONSTRAINTS)
+        self.assertEqual(found, {"r5", "r6"})
+
+    def test_venues_already_selected_are_not_returned(self):
+        pages = {f"https://r{i}.example/": True for i in range(8)}
+        found = self.runner(pages).screen_for_diet(self.candidates(), {"r0", "r1"}, self.CONSTRAINTS)
+        self.assertFalse(found & {"r0", "r1"})
+        self.assertTrue(found)
+
+    def test_enrichment_also_checks_the_venues_that_screening_found(self):
+        candidates = [{"id": f"r{i}", "name": f"R{i}", "category": "restaurant", "website": f"https://r{i}.example/",
+                       "lat": 33.4, "lon": -111.9 + i * 0.001} for i in range(20)]
+        runner = MultiAgentRunner(mock=True)
+        runner.live_discovery = True
+        runner.call_model = lambda *args, **kwargs: {"venue_ids": ["r0"]}
+        runner.screen_for_diet = lambda *args, **kwargs: {"r19"}
+        checked = []
+        runner.enrich_venue = lambda state, venue: (checked.append(venue["id"]) or venue, {"venue_id": venue["id"]})
+        runner.enrichment({"scenario": {"constraints": self.CONSTRAINTS}, "candidates": candidates, "trace": []})
+        self.assertIn("r19", checked)
+        self.assertIn("r0", checked)
+
+    def test_unreachable_pages_are_skipped(self):
+        pages = {f"https://r{i}.example/": ValueError("blocked") for i in range(8)}
+        self.assertEqual(self.runner(pages).screen_for_diet(self.candidates(), {"r0"}, self.CONSTRAINTS), set())
+
+
 class PageSizeTests(unittest.TestCase):
     def test_large_pages_are_read_beyond_the_old_200kb_cap(self):
         total = 900_000
@@ -712,7 +801,7 @@ class VeganSnippetTests(unittest.TestCase):
 
 class MenuLinkTests(unittest.TestCase):
     HOME = ('<html><body><a href="/menu">Dinner Menu</a><a href="https://other.example/menu">Menu</a>'
-            '<a href="/menu.pdf">Menu PDF</a><a href="/contact">Contact</a><a href="/vegan-options">Vegan</a></body></html>')
+            '<a href="/menu.jpg">Menu photo</a><a href="/contact">Contact</a><a href="/vegan-options">Vegan</a></body></html>')
 
     def test_only_same_site_menu_pages_are_chosen(self):
         parser = PageText()
