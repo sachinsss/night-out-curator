@@ -260,9 +260,14 @@ website dataset or evidence of current venue availability.
 
 Scenario constraints may include `stop_types`, such as `["dinner", "dessert", "bar"]`.
 The current prototype supports 1-4 explicitly requested stops. Legacy scenarios default
-to dinner plus one after-stop. Each stop is scheduled using `stop_interval_hours`
-(default 2); actual visit duration, weekday-specific opening times, reservations,
-party capacity, and tax/tip are not yet modeled. All stops must satisfy a vegan request.
+to dinner plus one after-stop. The schedule starts at the requested start time; each
+next arrival adds the time spent at the previous stop (`dwell_hours`, legacy name
+`stop_interval_hours`, default 2) plus the leg's travel time (Google Routes minutes when
+verified, otherwise a walking estimate), and opening hours are checked at those arrival
+times. If every candidate for a stop is definitely closed in that window, the run stops
+early as impossible (`closed_at_requested_time`) instead of retrying; unknown hours never
+count as closed. Weekday-specific fixture hours, reservations, party capacity, and
+tax/tip are not yet modeled. All stops must satisfy a vegan request.
 The pilot uses straight-line walking checks; unverified transit samples or estimates
 cannot satisfy the verifier's transit constraint.
 

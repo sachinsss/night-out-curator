@@ -83,6 +83,8 @@ CHECK_REASONS = {
 IMPOSSIBLE = {
     "no_candidates": ("No itinerary is possible with the venues found.",
                       ["Search a larger radius or a different area.", "Remove or change the stop that has no venues."]),
+    "closed_at_requested_time": ("No itinerary is possible at this time: every candidate venue for a stop is closed.",
+                                 ["Choose a different start time or date.", "Remove or change the stop that is closed."]),
     "vegan_unverified": ("No itinerary can be verified as vegan-friendly with the venues found.",
                          ["Widen the search area or radius.", "Try a different cuisine or stop type.",
                           "Turn vegan off to see options that cannot be verified, then confirm with the venue."]),

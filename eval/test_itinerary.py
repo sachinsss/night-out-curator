@@ -1,6 +1,6 @@
 import unittest
 
-from eval.itinerary import infeasible_reason, tentative_assessment, verify
+from eval.itinerary import arrival_hours, infeasible_reason, tentative_assessment, verify
 
 
 class ItineraryTests(unittest.TestCase):
@@ -147,3 +147,78 @@ class TentativeAssessmentTests(unittest.TestCase):
     def test_price_note_says_when_no_guidance_exists(self):
         notes = [item["note"] for item in self.assess(self.facts())["uncertain"] if item["stop"] == 1 and item["claim"] == "price"]
         self.assertIn("no price guidance", notes[0])
+
+
+class ScheduleTests(unittest.TestCase):
+    def setUp(self):
+        self.constraints = {"stop_types": ["dinner", "dessert"], "target_hour": 19, "budget_pp": 80, "max_walk_m": 1200}
+        self.place = {"lat": 33.4255, "lon": -111.94}
+        self.plan = {"stops": [{"venue_id": "a"}, {"venue_id": "b"}]}
+
+    def facts(self, dessert_close=24):
+        return {"a": {"id": "a", "category": "restaurant", "close_hour": 23, "price_per_person": 20, **self.place},
+                "b": {"id": "b", "category": "dessert", "close_hour": dessert_close, "price_per_person": 10, **self.place}}
+
+    def leg(self, minutes):
+        return {"stops": self.plan["stops"], "legs": [{"from_id": "a", "to_id": "b", "mode": "walk", "minutes": minutes}]}
+
+    def test_arrival_adds_time_at_stop_and_measured_travel(self):
+        facts = self.facts()
+        hours = arrival_hours(self.leg(30), self.constraints, [facts["a"], facts["b"]])
+        self.assertEqual(hours, [19, 21.5])
+
+    def test_travel_estimated_when_no_leg_yet(self):
+        facts = self.facts()
+        far = {**facts["b"], "lat": 33.4255 + 0.0108}  # about 1.2 km north
+        hours = arrival_hours({"stops": self.plan["stops"]}, self.constraints, [facts["a"], far])
+        self.assertGreater(hours[1], 21.2)
+        self.assertLess(hours[1], 21.3)
+
+    def test_dwell_time_can_be_changed(self):
+        facts = self.facts()
+        hours = arrival_hours(self.leg(0), {**self.constraints, "dwell_hours": 1.5}, [facts["a"], facts["b"]])
+        self.assertEqual(hours[1], 20.5)
+
+    def test_long_leg_pushes_arrival_past_closing(self):
+        facts = self.facts(dessert_close=21.25)
+        quick = verify({**self.plan, **self.leg(5)}, self.constraints, facts)
+        slow = verify({**self.plan, **self.leg(20)}, self.constraints, facts)
+        self.assertTrue(quick["checks"]["hours"])
+        self.assertFalse(slow["checks"]["hours"])
+        self.assertEqual(slow["details"]["arrival_hours"], [19, 21.333])
+
+    def test_unknown_closing_time_is_not_a_pass(self):
+        facts = self.facts()
+        facts["b"].pop("close_hour")
+        self.assertFalse(verify({**self.plan, **self.leg(5)}, self.constraints, facts)["checks"]["hours"])
+
+
+class ClosedEarlyExitTests(unittest.TestCase):
+    def setUp(self):
+        self.constraints = {"stop_types": ["dinner", "dessert"], "target_hour": 19, "max_walk_m": 1200}
+
+    def facts(self, dinner_close=23, dessert_close=24):
+        return {"a": {"id": "a", "category": "restaurant", "close_hour": dinner_close},
+                "b": {"id": "b", "category": "dessert", "close_hour": dessert_close}}
+
+    def test_all_dinner_venues_closed_is_impossible(self):
+        code, detail = infeasible_reason(self.constraints, self.facts(dinner_close=18))
+        self.assertEqual(code, "closed_at_requested_time")
+        self.assertIn("dinner", detail)
+
+    def test_second_stop_checked_at_its_own_later_time(self):
+        code, _ = infeasible_reason(self.constraints, self.facts(dessert_close=20))
+        self.assertEqual(code, "closed_at_requested_time")
+
+    def test_open_venue_means_not_impossible(self):
+        self.assertIsNone(infeasible_reason(self.constraints, self.facts()))
+
+    def test_unknown_hours_never_prove_impossibility(self):
+        facts = self.facts()
+        facts["a"].pop("close_hour")
+        self.assertIsNone(infeasible_reason(self.constraints, facts))
+
+    def test_one_open_venue_among_closed_ones_is_enough(self):
+        facts = self.facts(dinner_close=18)
+        facts["c"] = {"id": "c", "category": "restaurant", "close_hour": 23}
+        self.assertIsNone(infeasible_reason(self.constraints, facts))

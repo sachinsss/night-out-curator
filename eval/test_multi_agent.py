@@ -525,6 +525,36 @@ class ExplanationInRunTests(unittest.TestCase):
         self.assertTrue(impossible["explanation"]["reasons"] and impossible["explanation"]["next_steps"])
 
 
+class TravelAwareScheduleTests(unittest.TestCase):
+    def test_arrival_at_second_stop_includes_measured_leg_time(self):
+        datasets = json.loads((ROOT / "eval" / "pilot_scenarios.json").read_text())
+        scenario = datasets["standard"][0]
+        result = MultiAgentRunner(mock=True).run(scenario)
+        constraints = scenario["constraints"]
+        stops = result["plan"]["stops"]
+        self.assertGreaterEqual(len(stops), 2)
+        leg_minutes = result["plan"]["legs"][0]["minutes"]
+        expected = constraints["target_hour"] + constraints.get("stop_interval_hours", 2) + leg_minutes / 60
+        arrivals = result["report"]["details"]["arrival_hours"]
+        self.assertAlmostEqual(arrivals[1], expected, places=2)
+        self.assertGreater(leg_minutes, 0)
+
+    def test_google_departure_uses_fractional_hours_and_ignores_past(self):
+        future = MultiAgentRunner.departure_time({"outing_date": "2099-01-02"}, 21.5)
+        self.assertEqual((future.hour, future.minute), (21, 30))
+        self.assertIsNone(MultiAgentRunner.departure_time({"outing_date": "2001-01-02"}, 21))
+        self.assertIsNone(MultiAgentRunner.departure_time({}, 21))
+
+    def test_closed_venues_stop_replanning_early(self):
+        datasets = json.loads((ROOT / "eval" / "pilot_scenarios.json").read_text())
+        scenario = json.loads(json.dumps(datasets["standard"][0]))
+        scenario["constraints"]["target_hour"] = 23  # fixture restaurants close before this
+        result = MultiAgentRunner(mock=True, max_attempts=8).run(scenario)
+        self.assertEqual(result["failure_reason"], "closed_at_requested_time")
+        self.assertEqual(result["attempts"], 1)
+        self.assertEqual(result["explanation"]["kind"], "impossible")
+
+
 class VeganSnippetTests(unittest.TestCase):
     def test_snippet_shows_context_and_is_short(self):
         text = "x " * 300 + "We offer Vegan tacos on request only " + "y " * 300

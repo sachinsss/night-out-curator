@@ -22,7 +22,8 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
 from eval.evaluate import _haversine
-from eval.itinerary import CATEGORIES, infeasible_reason, requested_types, tentative_assessment, verify
+from eval.itinerary import (CATEGORIES, WALK_M_PER_MIN, dwell_hours, infeasible_reason, requested_types,
+                            tentative_assessment, verify)
 from tools import DATA, search_venues, walk_route, transit, weather
 from discovery import discover_venues
 from explain import explain_result
@@ -639,41 +640,48 @@ class MultiAgentRunner:
         constraints = state["scenario"]["constraints"]
         max_walk = constraints.get("max_walk_m", 1200)
         allow_transit = constraints.get("allow_transit", True)
+        arrival = constraints["target_hour"]  # hour of day; each leg departs after the time spent at the stop
         for index, (origin_stop, destination_stop) in enumerate(zip(stops, stops[1:])):
+            leaving = arrival + dwell_hours(constraints)
             origin = facts.get(origin_stop["venue_id"])
             destination = facts.get(destination_stop["venue_id"])
             if not origin or not destination:
+                arrival = leaving
                 continue
             if origin.get("provider") == "google" or destination.get("provider") == "google":
                 try:
-                    departure = self.departure_time(constraints, index)
-                    legs.append(google_best_leg(origin, destination, departure, max_walk, allow_transit))
+                    leg = google_best_leg(origin, destination, self.departure_time(constraints, leaving), max_walk, allow_transit)
                 except Exception:
-                    legs.append({"from_id": origin["id"], "to_id": destination["id"], "mode": "walk",
-                                 "verified": False, "source": "Google Routes unavailable", "error": "Route not verified"})
-                continue
-            route = walk_route.invoke({"from_lat": origin["lat"], "from_lon": origin["lon"],
-                                       "to_lat": destination["lat"], "to_lon": destination["lon"]})
-            leg = {**route, "from_id": origin["id"], "to_id": destination["id"], "mode": "walk",
-                   "verified": False, "source": "straight_line_offline_estimate"}
-            if allow_transit:
-                observation = transit.invoke({"from_lat": origin["lat"], "from_lon": origin["lon"],
-                                              "to_lat": destination["lat"], "to_lon": destination["lon"]})
-                leg["transit_observation"] = {**observation, "verified": False,
-                                              "source": "baseline_sample_or_estimate_not_verified"}
-                if observation["total_min"] < route["minutes"]:
-                    leg["suggested_mode"] = "transit"
-            legs.append(leg)
+                    leg = {"from_id": origin["id"], "to_id": destination["id"], "mode": "walk",
+                           "verified": False, "source": "Google Routes unavailable", "error": "Route not verified"}
+                legs.append(leg)
+            else:
+                route = walk_route.invoke({"from_lat": origin["lat"], "from_lon": origin["lon"],
+                                           "to_lat": destination["lat"], "to_lon": destination["lon"]})
+                leg = {**route, "from_id": origin["id"], "to_id": destination["id"], "mode": "walk",
+                       "verified": False, "source": "straight_line_offline_estimate"}
+                if allow_transit:
+                    observation = transit.invoke({"from_lat": origin["lat"], "from_lon": origin["lon"],
+                                                  "to_lat": destination["lat"], "to_lon": destination["lon"]})
+                    leg["transit_observation"] = {**observation, "verified": False,
+                                                  "source": "baseline_sample_or_estimate_not_verified"}
+                    if observation["total_min"] < route["minutes"]:
+                        leg["suggested_mode"] = "transit"
+                legs.append(leg)
+            minutes = leg.get("minutes")
+            if minutes is None:  # route unavailable: assume a walk so later stops are not scheduled too early
+                distance = _haversine((origin["lat"], origin["lon"]), (destination["lat"], destination["lon"]))
+                minutes = distance / WALK_M_PER_MIN
+            arrival = leaving + minutes / 60
         return {"plan": {**state["plan"], "legs": legs}, "trace": self.event(state, "transit", legs)}
 
     @staticmethod
-    def departure_time(constraints, index):
-        """Planned departure from stop `index`; None when it is not in the future (Google rejects past times)."""
+    def departure_time(constraints, hour):
+        """Departure moment at this hour of the outing day; None when it is not in the future (Google rejects past times)."""
         date = constraints.get("outing_date")
         if not date:
             return None
-        hours = constraints["target_hour"] + (index + 1) * constraints.get("stop_interval_hours", 2)
-        moment = datetime.fromisoformat(str(date)).replace(tzinfo=PHOENIX) + timedelta(hours=hours)
+        moment = datetime.fromisoformat(str(date)).replace(tzinfo=PHOENIX) + timedelta(hours=hour)
         return moment if moment > datetime.now(PHOENIX) else None
 
     def critic(self, state):

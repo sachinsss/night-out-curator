@@ -216,14 +216,16 @@ function renderResult(result) {
     const kind = result.scenario?.constraints?.stop_types?.[index] || (index ? 'after' : 'dinner');
     const price = venue.price_per_person == null ? guidance(venue) : `$${venue.price_per_person} / person`;
     const close = venue.provider === 'google' ? result.report?.checks?.hours ? 'Listed hours pass requested date/time' : 'Hours could not be verified' : venue.close_hour == null ? 'Hours unconfirmed' : `Closes ${formatHour(venue.close_hour)}`;
+    const arrival = result.report?.details?.arrival_hours?.[index];
+    const arrive = arrival == null ? '' : `Arrive about ${formatHour(arrival)}`;
     const url = /^https:\/\//.test(venue.website || '') ? venue.website : null;
-    const card = `<article class="stop-card"><span class="stop-badge">${index + 1}</span><div class="stop-label">${escapeHtml(valid || provisional ? stopKinds[kind] || kind : 'Last candidate')}</div><h3>${escapeHtml(venue.name || stop.venue_id)}</h3><div class="venue-meta"><strong>${escapeHtml(price)}</strong><span>${escapeHtml(venue.cuisine || '')}</span></div><div class="venue-meta"><span>${escapeHtml(close)}</span><span>${venue.vegan === true ? 'Vegan options' : venue.vegan === false ? 'Not vegan verified' : 'Diet unconfirmed'}</span></div><div class="venue-footer"><span>${venue.provider === 'google' ? googleAttribution : live ? 'Provider listing / page extraction' : 'Annotated fixture evidence'}</span>${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">Website ${icon('external-link')}</a>` : ''}</div></article>`;
+    const card = `<article class="stop-card"><span class="stop-badge">${index + 1}</span><div class="stop-label">${escapeHtml(valid || provisional ? stopKinds[kind] || kind : 'Last candidate')}</div><h3>${escapeHtml(venue.name || stop.venue_id)}</h3><div class="venue-meta"><strong>${escapeHtml(price)}</strong><span>${escapeHtml(venue.cuisine || '')}</span></div><div class="venue-meta"><span>${escapeHtml(arrive ? arrive + ' · ' + close : close)}</span><span>${venue.vegan === true ? 'Vegan options' : venue.vegan === false ? 'Not vegan verified' : 'Diet unconfirmed'}</span></div><div class="venue-footer"><span>${venue.provider === 'google' ? googleAttribution : live ? 'Provider listing / page extraction' : 'Annotated fixture evidence'}</span>${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">Website ${icon('external-link')}</a>` : ''}</div></article>`;
     const leg = result.plan.legs?.[index];
     const hop = index < stops.length - 1 ? renderHop(leg) : '';
     return card + hop;
   }).join('') : '<div class="empty-state">No verified stops returned.</div>';
   byId('caveats').hidden = false;
-  byId('caveats').textContent = valid ? `${live ? 'Live listings and extracted website facts' : 'Annotated fixture data'}; fixed arrival intervals and straight-line travel. Current availability and party capacity are not independently verified.` : 'The planning budget was exhausted or evidence was insufficient. Last candidates are not recommendations.';
+  byId('caveats').textContent = valid ? `${live ? 'Live listings and extracted website facts' : 'Annotated fixture data'}; arrival times follow your start time, about 2 hours at each stop and the travel time between stops. Current availability and party capacity are not independently verified.` : 'The planning budget was exhausted or evidence was insufficient. Last candidates are not recommendations.';
   if (!valid) {
     const failed = Object.entries(result.report?.checks || {}).filter(([,passed]) => !passed).map(([name]) => labels[name] || name);
     const why = result.explanation;

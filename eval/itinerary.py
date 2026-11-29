@@ -10,6 +10,49 @@ def requested_types(constraints):
     return constraints.get("stop_types", ["dinner", "after"])
 
 
+WALK_M_PER_MIN = 80  # about 4.8 km/h, used only when a leg has no measured duration
+
+
+def dwell_hours(constraints):
+    """Time spent at each stop before leaving for the next (legacy name: stop_interval_hours)."""
+    return constraints.get("dwell_hours", constraints.get("stop_interval_hours", 2))
+
+
+def _leg_minutes(plan, index, stops, venues):
+    """Minutes to travel from stop `index` to the next: the measured leg if present, else a walking estimate."""
+    legs = plan.get("legs", [])
+    leg = legs[index] if index < len(legs) else {}
+    if (leg.get("minutes") is not None and leg.get("from_id") == stops[index].get("venue_id")
+            and leg.get("to_id") == stops[index + 1].get("venue_id")):
+        return float(leg["minutes"])
+    origin, destination = venues[index], venues[index + 1]
+    return _haversine((origin["lat"], origin["lon"]), (destination["lat"], destination["lon"])) / WALK_M_PER_MIN
+
+
+def arrival_hours(plan, constraints, venues):
+    """Arrival hour at each stop: the start time, then time spent at the previous stop plus travel to the next."""
+    stops = plan.get("stops", [])
+    arrival = constraints["target_hour"]
+    hours = [arrival]
+    for index in range(len(venues) - 1):
+        arrival += dwell_hours(constraints) + _leg_minutes(plan, index, stops, venues) / 60
+        hours.append(round(arrival, 3))
+    return hours
+
+
+def venue_open_at(venue, hour, constraints):
+    """True or False when the venue's hours say so at this hour of the outing day, None when its hours are unknown."""
+    if venue.get("provider") == "google":
+        from datetime import datetime, timedelta
+        from google_maps import PHOENIX, google_open_at
+
+        outing_date = constraints.get("outing_date") or datetime.now(PHOENIX).date().isoformat()
+        moment = datetime.fromisoformat(str(outing_date)).replace(tzinfo=PHOENIX) + timedelta(hours=hour)
+        return google_open_at(venue, moment)
+    close = venue.get("close_hour")
+    return None if close is None else close > hour
+
+
 def _price_floor(venue):
     """Lowest per-person price we have any evidence for (exact price first, then listing guidance)."""
     if venue.get("price_per_person") is not None:
@@ -75,6 +118,13 @@ def infeasible_reason(constraints, facts):
     for kind, venues in zip(types, pools):
         if not venues:
             return ("no_candidates", f"No candidate venues were found for the '{kind}' stop.")
+    cap_hours = max(constraints.get("max_transit_min", 45), constraints.get("max_walk_m", 1200) / WALK_M_PER_MIN) / 60
+    for index, (kind, venues) in enumerate(zip(types, pools)):
+        earliest = constraints.get("target_hour", 19) + index * dwell_hours(constraints)
+        window = [earliest + step * 0.25 for step in range(int(index * cap_hours / 0.25) + 2)]
+        if all(venue_open_at(venue, hour, constraints) is False for venue in venues for hour in window):
+            return ("closed_at_requested_time",
+                    f"Every candidate venue for the '{kind}' stop is closed around {earliest % 24:g}:00 on the outing day.")
     if constraints.get("vegan_required"):
         pools = [[venue for venue in venues if venue.get("vegan") is True] for venues in pools]
         for kind, venues in zip(types, pools):
@@ -126,19 +176,8 @@ def verify(plan, constraints, facts=None):
         details["evidence_gaps"] = gaps
         checks["dietary"] = not constraints.get("vegan_required") or all(
             venue.get("vegan") is True for venue in venues)
-        interval = constraints.get("stop_interval_hours", 2)
-        hours = [constraints["target_hour"] + index * interval for index in range(len(stops))]
-        hours_ok = []
-        for venue, hour in zip(venues, hours):
-            if venue.get("provider") == "google":
-                from datetime import datetime, timedelta
-                from google_maps import PHOENIX, google_open_at
-
-                outing_date = constraints.get("outing_date") or datetime.now(PHOENIX).date().isoformat()
-                moment = datetime.fromisoformat(outing_date).replace(tzinfo=PHOENIX) + timedelta(hours=hour)
-                hours_ok.append(google_open_at(venue, moment) is True)
-            else:
-                hours_ok.append(venue.get("close_hour", -1) > hour)
+        hours = arrival_hours(plan, constraints, venues)
+        hours_ok = [venue_open_at(venue, hour, constraints) is True for venue, hour in zip(venues, hours)]
         checks["hours"] = all(hours_ok)
         ranges = [venue.get("price_range_pp") for venue in venues]
         if all(price and price.get("low") is not None and price.get("high") is not None for price in ranges):
