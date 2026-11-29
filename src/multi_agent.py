@@ -22,7 +22,7 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
 from eval.evaluate import _haversine
-from eval.itinerary import (CATEGORIES, WALK_M_PER_MIN, better_alternative_exists, dwell_hours, infeasible_reason,
+from eval.itinerary import (CATEGORIES, WALK_M_PER_MIN, best_alternative, better_alternative_exists, dwell_hours, infeasible_reason,
                             plan_rank, price_fit, requested_types, tentative_assessment, verify)
 from tools import DATA, search_venues, walk_route, transit, weather
 from discovery import discover_venues
@@ -647,10 +647,24 @@ class MultiAgentRunner:
         except Exception as error:
             plan = {"stops": [], "reasoning": f"Planner error: {type(error).__name__}", "error": type(error).__name__,
                     "detail": safe_detail(error)}
+        plan = self.repair_repeat(plan, state, constraints)
         if state["scenario"].get("inject_bad_plan") and state.get("attempts", 0) == 0:
             plan = {"stops": [{"venue_id": "snooze"}], "reasoning": "Injected invalid proposal"}
         return {"plan": plan, "attempts": state.get("attempts", 0) + 1,
                 "trace": self.event(state, "planner", plan)}
+
+    @staticmethod
+    def repair_repeat(plan, state, constraints):
+        """A model may propose an itinerary the Critic already rejected. Rather than spend another call on the same
+        evidence, swap in the best untried combination of the venues already checked; the Critic verifies it as usual."""
+        ids = [stop.get("venue_id") for stop in plan.get("stops", [])]
+        if not ids or ids not in state.get("rejected", []):
+            return plan
+        alternative = best_alternative(state["facts"], constraints, state.get("rejected", []))
+        if not alternative:
+            return plan
+        return {**plan, "stops": [{"venue_id": venue_id} for venue_id in alternative[1]],
+                "repaired": True, "reasoning": "Planner repeated a rejected itinerary; used the best untried combination."}
 
     def transit(self, state):
         self.progress("Transit", "Finding the fastest way between stops")
@@ -809,7 +823,8 @@ class MultiAgentRunner:
                 venues.append({"category": None, "outcome": "listing_only"})
         discovery = next((event["observation"] for event in trace if event["node"] == "discovery"), {})
         planner = [{"stops": len(event["observation"].get("stops", [])),
-                    "venue_ids": [stop.get("venue_id") for stop in event["observation"].get("stops", [])], "error": event["observation"].get("error"),
+                    "venue_ids": [stop.get("venue_id") for stop in event["observation"].get("stops", [])],
+                    "repaired": bool(event["observation"].get("repaired")), "error": event["observation"].get("error"),
                     "detail": event["observation"].get("detail")} for event in trace if event["node"] == "planner"]
         shortlist_error = next(({"reason": item.get("reason"), "detail": item.get("detail")}
                                 for item in enrichment if "venue_id" not in item and item.get("error")), None)

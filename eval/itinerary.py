@@ -80,14 +80,15 @@ def plan_rank(status, uncertain_count):
     return (3, 0) if status == "valid" else (2, -uncertain_count) if status == "provisional" else (1, 0)
 
 
-def better_alternative_exists(plan, facts, constraints, rejected, current_rank):
-    """Is there an untried combination of the venues already checked that would rank higher than the current plan?
+def best_alternative(facts, constraints, rejected):
+    """The best untried combination of the venues already checked, as (rank, venue ids), or None.
 
     Travel is judged optimistically here (real legs are fetched only for the plan actually chosen), so this only
-    decides whether another planning attempt is worth its cost; the Critic still verifies whatever is proposed."""
+    decides which combination is worth another attempt; the Critic still verifies whatever is proposed."""
     types = requested_types(constraints)
     pools = [[venue for venue in facts.values() if venue.get("category") in CATEGORIES.get(kind, {kind})] for kind in types]
     tried = [list(ids) for ids in rejected]
+    best = None
     for combination in itertools.product(*pools):
         ids = [venue["id"] for venue in combination]
         if len(set(ids)) != len(ids) or ids in tried:
@@ -108,9 +109,15 @@ def better_alternative_exists(plan, facts, constraints, rejected, current_rank):
         else:
             assessment = tentative_assessment(candidate, constraints, facts, {**report, "valid": False})
             rank = plan_rank("provisional", len(assessment["uncertain"])) if "uncertain" in assessment else plan_rank("unresolved", 0)
-        if rank > current_rank:
-            return True
-    return False
+        if best is None or rank > best[0]:
+            best = (rank, ids)
+    return best
+
+
+def better_alternative_exists(plan, facts, constraints, rejected, current_rank):
+    """Is there an untried combination of the venues already checked that would rank higher than the current plan?"""
+    found = best_alternative(facts, constraints, rejected)
+    return bool(found and found[0] > current_rank)
 
 
 def tentative_assessment(plan, constraints, facts, report):

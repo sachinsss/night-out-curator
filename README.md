@@ -120,7 +120,9 @@ its price guidance against an even share of the budget), which the shortlist and
 prompts and the shortlist top-up use to prefer venues likely to fit. If a tentative plan
 has a better untried combination among the checked venues, the planner gets another
 attempt (within the retry limit) and is told what is still unverified; the best plan found
-across attempts is kept, so a retry can never make the result worse.
+across attempts is kept, so a retry can never make the result worse. If a model proposes an
+itinerary the Critic already rejected, the system swaps in the best untried combination of the
+venues already checked (marked `repaired` in diagnostics) instead of trusting the repeat.
 Before planning, the browser app compares the request text with the form (stops, vegan,
 budget, party size, start time, cuisine) and stops with a plain list of disagreements;
 pressing the button again plans with the form values. Every unsuccessful or tentative

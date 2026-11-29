@@ -608,6 +608,51 @@ class RetryAndKeepBestTests(unittest.TestCase):
         self.assertEqual(runner.run(scenario)["plan"]["stops"], [{"venue_id": "new"}])
 
 
+class RepairRepeatTests(unittest.TestCase):
+    CONSTRAINTS = {"stop_types": ["dinner", "dessert"], "target_hour": 19, "budget_pp": 40, "max_walk_m": 1200}
+
+    def venue(self, vid, category, high):
+        return {"id": vid, "category": category, "close_hour": 26, "lat": 33.4255, "lon": -111.94,
+                "price_range_pp": {"low": high - 10, "high": high}}
+
+    def state(self, rejected):
+        facts = {"pricey": self.venue("pricey", "restaurant", 45), "sweet": self.venue("sweet", "dessert", 12),
+                 "cheap": self.venue("cheap", "restaurant", 25)}
+        return {"facts": facts, "rejected": rejected}
+
+    def plan(self, *ids):
+        return {"stops": [{"venue_id": venue_id} for venue_id in ids], "reasoning": "x"}
+
+    def test_a_repeated_rejected_plan_is_replaced_by_an_untried_combination(self):
+        state = self.state([["pricey", "sweet"]])
+        fixed = MultiAgentRunner.repair_repeat(self.plan("pricey", "sweet"), state, self.CONSTRAINTS)
+        self.assertEqual([stop["venue_id"] for stop in fixed["stops"]], ["cheap", "sweet"])
+        self.assertTrue(fixed["repaired"])
+
+    def test_a_new_plan_is_left_alone(self):
+        state = self.state([["pricey", "sweet"]])
+        plan = self.plan("cheap", "sweet")
+        self.assertIs(MultiAgentRunner.repair_repeat(plan, state, self.CONSTRAINTS), plan)
+
+    def test_a_repeat_is_kept_when_nothing_else_is_untried(self):
+        state = self.state([["pricey", "sweet"], ["cheap", "sweet"]])
+        plan = self.plan("pricey", "sweet")
+        self.assertIs(MultiAgentRunner.repair_repeat(plan, state, self.CONSTRAINTS), plan)
+
+    def test_planner_node_repairs_a_repeat_from_the_model(self):
+        runner = MultiAgentRunner(mock=True)
+        runner.mock = False
+        runner.call_model = lambda *args, **kwargs: self.plan("pricey", "sweet")
+        state = {**self.state([["pricey", "sweet"]]), "scenario": {"constraints": self.CONSTRAINTS}, "weather": {},
+                 "attempts": 1, "trace": []}
+        result = runner.planner(state)
+        self.assertEqual([stop["venue_id"] for stop in result["plan"]["stops"]], ["cheap", "sweet"])
+
+    def test_an_empty_plan_is_left_alone(self):
+        plan = {"stops": [], "reasoning": "unresolved"}
+        self.assertIs(MultiAgentRunner.repair_repeat(plan, self.state([[]]), self.CONSTRAINTS), plan)
+
+
 class VeganSnippetTests(unittest.TestCase):
     def test_snippet_shows_context_and_is_short(self):
         text = "x " * 300 + "We offer Vegan tacos on request only " + "y " * 300
@@ -775,7 +820,7 @@ class PromptSizeTests(unittest.TestCase):
 
     def test_planner_failures_are_visible_in_diagnostics(self):
         result = {"status": "unresolved", "trace": [{"node": "planner", "observation": {"stops": [], "error": "TimeoutError"}}]}
-        self.assertEqual(MultiAgentRunner.diagnostics(result)["planner"], [{"stops": 0, "venue_ids": [], "error": "TimeoutError", "detail": None}])
+        self.assertEqual(MultiAgentRunner.diagnostics(result)["planner"], [{"stops": 0, "venue_ids": [], "repaired": False, "error": "TimeoutError", "detail": None}])
 
 
 class SlowStructured(FakeStructured):
