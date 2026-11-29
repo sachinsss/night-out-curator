@@ -24,7 +24,7 @@ from pydantic import BaseModel, Field
 
 from eval.evaluate import _haversine
 from eval.itinerary import (CATEGORIES, WALK_M_PER_MIN, best_alternative, better_alternative_exists, dwell_hours, infeasible_reason,
-                            plan_rank, price_fit, requested_types, tentative_assessment, verify)
+                            plan_rank, price_fit, requested_types, tentative_assessment, uncertainty_cost, verify)
 from tools import DATA, search_venues, walk_route, transit, weather
 from discovery import discover_venues
 from explain import explain_result
@@ -411,6 +411,15 @@ def llm_view(venue):
     return {key: value for key, value in venue.items() if key not in LLM_VIEW_DROP}
 
 
+# The planner chooses among verified facts; links, addresses and quote text only add prompt length.
+PLANNER_DROP = LLM_VIEW_DROP | {"website", "address", "source", "provider", "verification", "evidence", "vegan_quote",
+                                "diet_search_hit"}
+
+
+def planner_view(venue):
+    return {key: value for key, value in venue.items() if key not in PLANNER_DROP}
+
+
 class MultiAgentRunner:
     ENRICHMENT_WORKERS = 4
 
@@ -671,8 +680,14 @@ class MultiAgentRunner:
         self.progress("Planner", "Building an itinerary")
         constraints = state["scenario"]["constraints"]
         try:
+            improvement = None if self.mock or not state.get("improvable") else best_alternative(
+                state["facts"], constraints, state.get("rejected", []))
             if self.mock:
                 plan = deterministic_plan(state["facts"], constraints, state.get("rejected", []))
+            elif improvement:
+                # the Critic found a better untried combination of verified venues: apply it without another model call
+                plan = {"stops": [{"venue_id": venue_id} for venue_id in improvement[1]], "repaired": True,
+                        "reasoning": "Applied the best untried combination of checked venues."}
             else:
                 plan = self.call_model(Plan, "Plan requested stops in order using only the provided venue IDs. "
                                        "Respect total budget, diet at all stops, arrival hours, and travel limits. "
@@ -685,7 +700,7 @@ class MultiAgentRunner:
                                        "If open_issues are listed, choose a different combination that resolves them when one exists. "
                                        "Do not repeat rejected itineraries. Return empty stops if unresolved.",
                                        {"scenario": state["scenario"],
-                                        "venues": {vid: {**llm_view(venue), "fits_budget_share": price_fit(venue, budget_share(constraints))}
+                                        "venues": {vid: {**planner_view(venue), "fits_budget_share": price_fit(venue, budget_share(constraints))}
                                                    for vid, venue in state["facts"].items()},
                                         "open_issues": [item["note"] for item in state.get("uncertain", [])],
                                         "rejected": state.get("rejected", []), "weather": state["weather"],
@@ -775,7 +790,7 @@ class MultiAgentRunner:
         status = "valid" if report["valid"] else "provisional" if tentative else "unresolved"
         report["details"]["tentative_blocker"] = None if tentative or report["valid"] else assessment["blocker"]
         uncertain = assessment.get("uncertain", [])
-        rank = plan_rank(status, len(uncertain))
+        rank = plan_rank(status, uncertainty_cost(uncertain))
         improvable = (status == "provisional" and state["attempts"] < self.max_attempts and better_alternative_exists(
             state["plan"], state["facts"], state["scenario"]["constraints"], rejected, rank))
         report["details"]["improvable"] = improvable
@@ -816,7 +831,7 @@ class MultiAgentRunner:
             out_of_time = True
         result = dict(state)
         best = result.get("best")
-        if best and best["rank"] > plan_rank(result.get("status"), len(result.get("uncertain", []))):
+        if best and best["rank"] > plan_rank(result.get("status"), uncertainty_cost(result.get("uncertain", []))):
             # a later attempt did worse than an earlier tentative plan, so keep the better one
             result.update(plan=best["plan"], report=best["report"], status=best["status"], uncertain=best["uncertain"],
                           failure_reason=None, failure_detail=None)

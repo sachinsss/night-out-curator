@@ -75,6 +75,11 @@ def price_fit(venue, share):
     return None if ceiling is None or share is None else ceiling <= share
 
 
+def uncertainty_cost(uncertain):
+    """How much unverified evidence a tentative plan carries; a vegan diet is a hard constraint, so it weighs most."""
+    return sum(4 if item.get("claim") == "vegan" else 1 for item in uncertain)
+
+
 def plan_rank(status, uncertain_count):
     """Higher is better: verified, then tentative with fewer unverified claims, then unresolved."""
     return (3, 0) if status == "valid" else (2, -uncertain_count) if status == "provisional" else (1, 0)
@@ -108,7 +113,7 @@ def best_alternative(facts, constraints, rejected):
             rank = plan_rank("valid", 0)
         else:
             assessment = tentative_assessment(candidate, constraints, facts, {**report, "valid": False})
-            rank = plan_rank("provisional", len(assessment["uncertain"])) if "uncertain" in assessment else plan_rank("unresolved", 0)
+            rank = plan_rank("provisional", uncertainty_cost(assessment["uncertain"])) if "uncertain" in assessment else plan_rank("unresolved", 0)
         if best is None or rank > best[0]:
             best = (rank, ids)
     return best

@@ -11,7 +11,7 @@ from unittest.mock import patch
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 from multi_agent import (EvidenceStore, MultiAgentRunner, PageText, complete_shortlist, menu_links, pdf_text,
-                         vegan_claim_supported, vegan_snippet)
+                         planner_view, vegan_claim_supported, vegan_snippet)
 from multi_agent import (Plan, Shortlist, VenueFacts, deterministic_plan, estimate_cost, fetch_error_code, fixture_facts,
                          focused_text, llm_view, page_mentions, safe_detail, same_site, shortlist_view, upgrade_to_https)
 
@@ -655,6 +655,39 @@ class RepairRepeatTests(unittest.TestCase):
         result = runner.planner(state)
         self.assertEqual([stop["venue_id"] for stop in result["plan"]["stops"]], ["cheap", "sweet"])
 
+    def planner_state(self, improvable):
+        return {**self.state([["pricey", "sweet"]]), "scenario": {"constraints": self.CONSTRAINTS}, "weather": {},
+                "attempts": 1, "trace": [], "improvable": improvable}
+
+    def test_planner_prompt_uses_the_trimmed_venue_view(self):
+        runner = MultiAgentRunner(mock=True)
+        runner.mock = False
+        seen = {}
+        runner.call_model = lambda schema, instruction, payload: seen.update(payload=payload) or self.plan("cheap", "sweet")
+        state = self.planner_state(False)
+        state["facts"]["cheap"] = {**state["facts"]["cheap"], "website": "https://cheap.example", "address": "1 Main"}
+        runner.planner(state)
+        self.assertNotIn("website", seen["payload"]["venues"]["cheap"])
+        self.assertNotIn("address", seen["payload"]["venues"]["cheap"])
+
+    def test_an_improvable_plan_is_improved_without_another_model_call(self):
+        runner = MultiAgentRunner(mock=True)
+        runner.mock = False
+        calls = []
+        runner.call_model = lambda *args, **kwargs: calls.append(1) or self.plan("pricey", "sweet")
+        result = runner.planner(self.planner_state(True))
+        self.assertEqual(calls, [])
+        self.assertEqual([stop["venue_id"] for stop in result["plan"]["stops"]], ["cheap", "sweet"])
+        self.assertTrue(result["plan"]["repaired"])
+
+    def test_the_model_is_still_asked_when_nothing_is_improvable(self):
+        runner = MultiAgentRunner(mock=True)
+        runner.mock = False
+        calls = []
+        runner.call_model = lambda *args, **kwargs: calls.append(1) or self.plan("cheap", "sweet")
+        runner.planner(self.planner_state(False))
+        self.assertEqual(calls, [1])
+
     def test_an_empty_plan_is_left_alone(self):
         plan = {"stops": [], "reasoning": "unresolved"}
         self.assertIs(MultiAgentRunner.repair_repeat(plan, self.state([[]]), self.CONSTRAINTS), plan)
@@ -746,6 +779,15 @@ class DietScreeningTests(unittest.TestCase):
     def test_unreachable_pages_are_skipped(self):
         pages = {f"https://r{i}.example/": ValueError("blocked") for i in range(8)}
         self.assertEqual(self.runner(pages).screen_for_diet(self.candidates(), {"r0"}, self.CONSTRAINTS), set())
+
+
+class PlannerViewTests(unittest.TestCase):
+    def test_planner_view_keeps_decision_facts_and_drops_links_and_quotes(self):
+        venue = {"id": "v", "name": "V", "category": "restaurant", "lat": 1, "lon": 2, "vegan": True, "close_hour": 22,
+                 "price_range_pp": {"low": 10, "high": 20}, "website": "https://v.example", "address": "1 Main",
+                 "evidence": {"url": "x"}, "vegan_quote": "vegan menu", "google_regular_hours": {"periods": []}}
+        view = planner_view(venue)
+        self.assertEqual(set(view), {"id", "name", "category", "lat", "lon", "vegan", "close_hour", "price_range_pp"})
 
 
 class PageSizeTests(unittest.TestCase):

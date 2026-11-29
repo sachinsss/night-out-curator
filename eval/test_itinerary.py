@@ -1,6 +1,6 @@
 import unittest
 
-from eval.itinerary import (arrival_hours, better_alternative_exists, infeasible_reason, plan_rank, price_fit,
+from eval.itinerary import (uncertainty_cost, arrival_hours, better_alternative_exists, infeasible_reason, plan_rank, price_fit,
                             tentative_assessment, verify)
 
 
@@ -238,6 +238,14 @@ class PriceAwareTests(unittest.TestCase):
         self.assertGreater(plan_rank("valid", 0), plan_rank("provisional", 0))
         self.assertGreater(plan_rank("provisional", 1), plan_rank("provisional", 3))
         self.assertGreater(plan_rank("provisional", 9), plan_rank("unresolved", 0))
+
+
+class UncertaintyCostTests(unittest.TestCase):
+    def test_an_unverified_vegan_claim_outweighs_unverified_prices(self):
+        vegan = [{"claim": "vegan"}]
+        prices = [{"claim": "price"}, {"claim": "price"}, {"claim": "budget"}]
+        self.assertGreater(uncertainty_cost(vegan), uncertainty_cost(prices))
+        self.assertEqual(uncertainty_cost([]), 0)
 
 
 class BetterAlternativeTests(unittest.TestCase):

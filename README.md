@@ -122,6 +122,11 @@ per venue, why a website yielded no diet or price evidence.
 PDF menus: a menu linked as a PDF is read (first 8 pages, up to 8 MB, text only via `pypdf`);
 scanned or image-only PDFs give no text and stay unverified.
 
+Retries without extra model calls: when the Critic finds a better untried combination of checked venues,
+the system applies it directly (marked `repaired`) instead of asking the planner again, which saves a full
+planning call (about 10k tokens). Unverified vegan claims count as worse than unverified prices when
+ranking alternatives. The planner prompt carries only decision facts (no URLs, addresses or quote text).
+
 Evidence-first screening: when a vegan diet is required, the pages of up to 12 more candidates are fetched
 without any model call, and those whose pages mention vegan or plant-based dishes (at most a few) are
 added to the venues sent for extraction, so the result does not depend on which venues the shortlist
