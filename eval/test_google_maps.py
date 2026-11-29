@@ -41,6 +41,25 @@ class GoogleMapsTests(unittest.TestCase):
         self.assertEqual(result["venues"][0]["id"], "google:new-branch")
         self.assertNotIn("reviews", call.call_args.args[2])
 
+    def test_vegan_runs_an_extra_diet_search_and_flags_its_hits(self):
+        plain = {**self.place(), "id": "plain"}
+        diet = {**self.place(), "id": "diet"}
+        replies = iter([{"places": [plain]}, {"places": [diet, plain]}])
+        with patch("google_maps.google_request", side_effect=lambda *args: next(replies)) as call:
+            result = google_discovery(["dinner"], 33.4255, -111.94, cuisine="indian", vegan=True)
+        queries = [item.args[1]["textQuery"] for item in call.call_args_list]
+        self.assertEqual(len(queries), 2)
+        self.assertIn("vegan friendly", queries[1])
+        self.assertNotIn("vegan", queries[0])
+        hits = {venue["id"]: venue.get("diet_search_hit") for venue in result["venues"]}
+        self.assertEqual(hits, {"google:plain": True, "google:diet": True})
+
+    def test_no_extra_search_without_a_vegan_requirement(self):
+        with patch("google_maps.google_request", return_value={"places": [self.place()]}) as call:
+            result = google_discovery(["dinner"], 33.4255, -111.94, cuisine="indian")
+        self.assertEqual(call.call_count, 1)
+        self.assertNotIn("diet_search_hit", result["venues"][0])
+
     def test_real_route_metadata(self):
         with patch("google_maps.google_request", return_value={"routes": [{"distanceMeters": 800, "duration": "600s"}]}):
             leg = google_walk({"id": "first", "lat": 33.42, "lon": -111.94}, {"id": "second", "lat": 33.43, "lon": -111.94})

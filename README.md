@@ -115,6 +115,10 @@ the venue"), the exact-budget and dietary checks stay false, and it still counts
 hard-constraint miss in metrics. A stop known to be non-vegan, known prices over the
 budget, or failed hours/travel make the plan **unresolved**. Vegetarian indicators
 never establish vegan suitability.
+Diet-aware discovery: when a vegan diet is required, Google discovery also runs a "vegan friendly"
+search per stop type (one extra Places request each), flags those venues `diet_search_hit`, and the
+shortlist prefers them, since diet-focused listings are likelier to publish menus we can verify.
+
 Price-aware selection: each venue carries `fits_budget_share` (its exact price or the top of
 its price guidance against an even share of the budget), which the shortlist and planner
 prompts and the shortlist top-up use to prefer venues likely to fit. If a tentative plan

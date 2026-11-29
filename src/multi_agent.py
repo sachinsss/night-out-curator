@@ -333,7 +333,7 @@ def complete_shortlist(selected_ids, candidates, constraints, size=None):
 
     def rank(venue):
         view = shortlist_view(venue, area, share)
-        return (not view["has_website"], not (constraints.get("vegan_required") and view["vegetarian_indicator"]),
+        return (not view["has_website"], not (constraints.get("vegan_required") and (view["vegetarian_indicator"] or view["diet_search_hit"])),
                 view["fits_budget_share"] is False,  # known to cost more than an even share of the budget
                 view["distance_m"] if view["distance_m"] is not None else 10**9)
 
@@ -359,6 +359,7 @@ def shortlist_view(venue, area, share=None):
     return {"id": venue["id"], "name": venue["name"], "category": venue["category"], "cuisine": venue.get("cuisine", ""),
             "price_range_pp": venue.get("price_range_pp"), "price_level": venue.get("price_level"),
             "vegetarian_indicator": venue.get("vegetarian_indicator"), "has_website": bool(venue.get("website")),
+            "diet_search_hit": bool(venue.get("diet_search_hit")),
             "fits_budget_share": price_fit(venue, share), "distance_m": distance}
 
 
@@ -519,7 +520,7 @@ class MultiAgentRunner:
         if self.live_discovery:
             args = (requested_types(constraints), constraints["area"]["lat"], constraints["area"]["lon"],
                     constraints.get("radius_m", 5000), constraints.get("candidate_limit", 60), constraints.get("cuisine", ""))
-            result = google_discovery(*args, area_name=constraints["area"].get("name", "Tempe")) if constraints.get("venue_provider") == "google" else discover_venues(*args)
+            result = google_discovery(*args, area_name=constraints["area"].get("name", "Tempe"), vegan=bool(constraints.get("vegan_required"))) if constraints.get("venue_provider") == "google" else discover_venues(*args)
             self.store.register_sources(result["venues"])
             return {"candidates": result["venues"],
                     "trace": self.event(state, "discovery", {**{key: value for key, value in result.items() if key != "venues"},
@@ -548,7 +549,7 @@ class MultiAgentRunner:
                                             "using supplied listings. Include all requested stop categories. Respect atmosphere "
                                             "and any explicit premium-dining request, not just cheapest options. "
                                             "Venue evidence comes from each venue's own website, so prefer venues with has_website true; "
-                                            "when a vegan diet is required, prefer vegetarian_indicator true. "
+                                            "when a vegan diet is required, prefer vegetarian_indicator or diet_search_hit true. "
                                             "Prefer venues whose price guidance fits their share of the budget (fits_budget_share true). "
                                             "Do not claim listing prices or menu suitability are verified.",
                                             {"scenario": state["scenario"],

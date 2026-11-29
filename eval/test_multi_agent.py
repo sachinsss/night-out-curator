@@ -426,6 +426,12 @@ class CompleteShortlistTests(unittest.TestCase):
         self.assertTrue({"r0", "r2"} <= dinners)
         self.assertTrue({"b0", "b1"} <= chosen and len(chosen) <= 12)
 
+    def test_diet_search_hits_are_preferred_when_vegan_is_required(self):
+        constraints = {"stop_types": ["dinner"], "vegan_required": True, "area": {"lat": 33.4, "lon": -111.9}}
+        venues = [{"id": f"r{i}", "name": f"R{i}", "category": "restaurant", "website": "https://x.example", "lat": 33.4,
+                   "lon": -111.9 + i * 0.001, "diet_search_hit": i >= 3} for i in range(6)]
+        self.assertEqual(complete_shortlist(set(), venues, constraints, size=3), {"r3", "r4", "r5"})
+
     def test_budget_fit_breaks_ties_between_otherwise_equal_venues(self):
         constraints = {"stop_types": ["dinner"], "budget_pp": 30, "area": {"lat": 33.4, "lon": -111.9}}
         venues = [{"id": f"r{i}", "name": f"R{i}", "category": "restaurant", "website": "https://x.example", "lat": 33.4, "lon": -111.9,
@@ -653,6 +659,21 @@ class RepairRepeatTests(unittest.TestCase):
         self.assertIs(MultiAgentRunner.repair_repeat(plan, self.state([[]]), self.CONSTRAINTS), plan)
 
 
+class DiscoveryDietTests(unittest.TestCase):
+    def run_discovery(self, vegan_required):
+        runner = MultiAgentRunner(mock=True)
+        runner.live_discovery = True
+        constraints = {"stop_types": ["dinner"], "area": {"lat": 33.4, "lon": -111.9}, "venue_provider": "google",
+                       "vegan_required": vegan_required}
+        with patch("multi_agent.google_discovery", return_value={"venues": []}) as call:
+            runner.discovery({"scenario": {"constraints": constraints}, "trace": []})
+        return call.call_args.kwargs["vegan"]
+
+    def test_vegan_requirement_reaches_google_discovery(self):
+        self.assertTrue(self.run_discovery(True))
+        self.assertFalse(self.run_discovery(False))
+
+
 class VeganSnippetTests(unittest.TestCase):
     def test_snippet_shows_context_and_is_short(self):
         text = "x " * 300 + "We offer Vegan tacos on request only " + "y " * 300
@@ -808,7 +829,7 @@ class PromptSizeTests(unittest.TestCase):
                  "vegetarian_indicator": True}
         view = shortlist_view(venue, {"lat": 33.4255, "lon": -111.94})
         self.assertEqual(set(view), {"id", "name", "category", "cuisine", "price_range_pp", "price_level",
-                                     "vegetarian_indicator", "has_website", "fits_budget_share", "distance_m"})
+                                     "vegetarian_indicator", "has_website", "diet_search_hit", "fits_budget_share", "distance_m"})
         self.assertTrue(view["has_website"])
         self.assertTrue(100 < view["distance_m"] < 125)
         self.assertLess(len(json.dumps(view)), len(json.dumps(llm_view(venue))) / 2)
