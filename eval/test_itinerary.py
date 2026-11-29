@@ -1,6 +1,7 @@
 import unittest
 
-from eval.itinerary import arrival_hours, infeasible_reason, tentative_assessment, verify
+from eval.itinerary import (arrival_hours, better_alternative_exists, infeasible_reason, plan_rank, price_fit,
+                            tentative_assessment, verify)
 
 
 class ItineraryTests(unittest.TestCase):
@@ -222,3 +223,44 @@ class ClosedEarlyExitTests(unittest.TestCase):
         facts = self.facts(dinner_close=18)
         facts["c"] = {"id": "c", "category": "restaurant", "close_hour": 23}
         self.assertIsNone(infeasible_reason(self.constraints, facts))
+
+
+class PriceAwareTests(unittest.TestCase):
+    def test_price_fit_uses_exact_price_then_guidance_ceiling(self):
+        self.assertTrue(price_fit({"price_per_person": 15}, 20))
+        self.assertFalse(price_fit({"price_per_person": 25}, 20))
+        self.assertFalse(price_fit({"price_range_pp": {"low": 10, "high": 30}}, 20))
+        self.assertTrue(price_fit({"price_range_pp": {"low": 10, "high": 18}}, 20))
+        self.assertIsNone(price_fit({}, 20))
+        self.assertIsNone(price_fit({"price_per_person": 5}, None))
+
+    def test_plan_rank_orders_valid_over_tentative_over_unresolved(self):
+        self.assertGreater(plan_rank("valid", 0), plan_rank("provisional", 0))
+        self.assertGreater(plan_rank("provisional", 1), plan_rank("provisional", 3))
+        self.assertGreater(plan_rank("provisional", 9), plan_rank("unresolved", 0))
+
+
+class BetterAlternativeTests(unittest.TestCase):
+    CONSTRAINTS = {"stop_types": ["dinner", "dessert"], "target_hour": 19, "budget_pp": 40, "max_walk_m": 1200}
+
+    def venue(self, vid, category, high):
+        return {"id": vid, "category": category, "close_hour": 26, "lat": 33.4255, "lon": -111.94,
+                "price_range_pp": {"low": high - 10, "high": high}}
+
+    def facts(self, cheap_dinner=True):
+        return {"pricey": self.venue("pricey", "restaurant", 45), "sweet": self.venue("sweet", "dessert", 12),
+                **({"cheap": self.venue("cheap", "restaurant", 25)} if cheap_dinner else {})}
+
+    def current_rank(self):  # the pricey plan is tentative with price + budget unknowns flagged
+        return plan_rank("provisional", 3)
+
+    def test_cheaper_untried_combination_is_found(self):
+        self.assertTrue(better_alternative_exists({}, self.facts(), self.CONSTRAINTS, [["pricey", "sweet"]], self.current_rank()))
+
+    def test_no_alternative_when_nothing_is_better(self):
+        self.assertFalse(better_alternative_exists({}, self.facts(cheap_dinner=False), self.CONSTRAINTS,
+                                                   [["pricey", "sweet"]], self.current_rank()))
+
+    def test_already_tried_combinations_are_not_counted(self):
+        tried = [["pricey", "sweet"], ["cheap", "sweet"]]
+        self.assertFalse(better_alternative_exists({}, self.facts(), self.CONSTRAINTS, tried, self.current_rank()))

@@ -22,8 +22,8 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
 from eval.evaluate import _haversine
-from eval.itinerary import (CATEGORIES, WALK_M_PER_MIN, dwell_hours, infeasible_reason, requested_types,
-                            tentative_assessment, verify)
+from eval.itinerary import (CATEGORIES, WALK_M_PER_MIN, better_alternative_exists, dwell_hours, infeasible_reason,
+                            plan_rank, price_fit, requested_types, tentative_assessment, verify)
 from tools import DATA, search_venues, walk_route, transit, weather
 from discovery import discover_venues
 from explain import explain_result
@@ -65,6 +65,8 @@ class RunState(TypedDict, total=False):
     failure_reason: str
     failure_detail: str
     uncertain: list
+    improvable: bool
+    best: dict
 
 
 class PageText(HTMLParser):
@@ -319,16 +321,20 @@ def complete_shortlist(selected_ids, candidates, constraints, size=None):
     """Make sure every requested stop type has enough venues worth an evidence check, whatever the model returned.
 
     Tops up each stop type to its share of `size` with the best remaining venues: ones with a website first,
-    vegetarian-friendly first when a vegan diet is required, then nearest."""
+    vegetarian-friendly first when a vegan diet is required, then those not known to exceed an even share of the
+    budget, then nearest."""
     types = list(dict.fromkeys(requested_types(constraints)))
     size = size or (12 if constraints.get("vegan_required") else 8)  # diet evidence is rare, so look at more venues
     per_kind = max(3, -(-size // max(1, len(types))))
     area = constraints.get("area")
     chosen = set(selected_ids)
 
+    share = budget_share(constraints)
+
     def rank(venue):
-        view = shortlist_view(venue, area)
+        view = shortlist_view(venue, area, share)
         return (not view["has_website"], not (constraints.get("vegan_required") and view["vegetarian_indicator"]),
+                view["fits_budget_share"] is False,  # known to cost more than an even share of the budget
                 view["distance_m"] if view["distance_m"] is not None else 10**9)
 
     for kind in types:
@@ -339,7 +345,13 @@ def complete_shortlist(selected_ids, candidates, constraints, size=None):
     return chosen
 
 
-def shortlist_view(venue, area):
+def budget_share(constraints):
+    """Per-person budget available to each stop if the money is split evenly."""
+    stops = len(requested_types(constraints))
+    return constraints["budget_pp"] / stops if constraints.get("budget_pp") and stops else None
+
+
+def shortlist_view(venue, area, share=None):
     """Minimal listing for the shortlist prompt: identity, price/diet hints, whether evidence can be fetched, distance."""
     distance = None
     if area and venue.get("lat") is not None and venue.get("lon") is not None:
@@ -347,7 +359,7 @@ def shortlist_view(venue, area):
     return {"id": venue["id"], "name": venue["name"], "category": venue["category"], "cuisine": venue.get("cuisine", ""),
             "price_range_pp": venue.get("price_range_pp"), "price_level": venue.get("price_level"),
             "vegetarian_indicator": venue.get("vegetarian_indicator"), "has_website": bool(venue.get("website")),
-            "distance_m": distance}
+            "fits_budget_share": price_fit(venue, share), "distance_m": distance}
 
 
 def fetch_error_code(error):
@@ -537,9 +549,11 @@ class MultiAgentRunner:
                                             "and any explicit premium-dining request, not just cheapest options. "
                                             "Venue evidence comes from each venue's own website, so prefer venues with has_website true; "
                                             "when a vegan diet is required, prefer vegetarian_indicator true. "
+                                            "Prefer venues whose price guidance fits their share of the budget (fits_budget_share true). "
                                             "Do not claim listing prices or menu suitability are verified.",
                                             {"scenario": state["scenario"],
-                                             "candidates": [shortlist_view(venue, state["scenario"]["constraints"].get("area"))
+                                             "candidates": [shortlist_view(venue, state["scenario"]["constraints"].get("area"),
+                                                                           budget_share(state["scenario"]["constraints"]))
                                                             for venue in state["candidates"]]})
                 selected_ids = complete_shortlist(selection["venue_ids"], state["candidates"], state["scenario"]["constraints"])
             except Exception as error:
@@ -620,8 +634,14 @@ class MultiAgentRunner:
                                        "Do not invent prices, party capacity or current availability. "
                                        "If price_range_pp exists but an exact menu quote does not, propose a tentative itinerary "
                                        "and explain price uncertainty; do not equate vegetarian with vegan. "
+                                       "Prefer venues with fits_budget_share true so the guidance totals stay within budget_pp, "
+                                       "and prefer venues with verified vegan evidence. "
+                                       "If open_issues are listed, choose a different combination that resolves them when one exists. "
                                        "Do not repeat rejected itineraries. Return empty stops if unresolved.",
-                                       {"scenario": state["scenario"], "venues": {vid: llm_view(venue) for vid, venue in state["facts"].items()},
+                                       {"scenario": state["scenario"],
+                                        "venues": {vid: {**llm_view(venue), "fits_budget_share": price_fit(venue, budget_share(constraints))}
+                                                   for vid, venue in state["facts"].items()},
+                                        "open_issues": [item["note"] for item in state.get("uncertain", [])],
                                         "rejected": state.get("rejected", []), "weather": state["weather"],
                                         "failed_checks": state.get("report", {}).get("checks", {})})
         except Exception as error:
@@ -694,18 +714,26 @@ class MultiAgentRunner:
         tentative = "uncertain" in assessment
         status = "valid" if report["valid"] else "provisional" if tentative else "unresolved"
         report["details"]["tentative_blocker"] = None if tentative or report["valid"] else assessment["blocker"]
-        update = {"report": report, "rejected": rejected, "status": status,
-                  "uncertain": assessment.get("uncertain", []),
+        uncertain = assessment.get("uncertain", [])
+        rank = plan_rank(status, len(uncertain))
+        improvable = (status == "provisional" and state["attempts"] < self.max_attempts and better_alternative_exists(
+            state["plan"], state["facts"], state["scenario"]["constraints"], rejected, rank))
+        report["details"]["improvable"] = improvable
+        update = {"report": report, "rejected": rejected, "status": status, "improvable": improvable,
+                  "uncertain": uncertain,
                   "trace": self.event(state, "critic", report)}
         if status == "unresolved":
             reason = infeasible_reason(state["scenario"]["constraints"], state["facts"])
             if reason:
                 update["failure_reason"], update["failure_detail"] = reason
+        best = state.get("best")
+        if status != "unresolved" and (not best or rank > best["rank"]):
+            update["best"] = {"rank": rank, "plan": state["plan"], "report": report, "status": status, "uncertain": uncertain}
         return update
 
     def next_step(self, state):
-        finished = (state["status"] in {"valid", "provisional"} or state.get("failure_reason")
-                    or state["attempts"] >= self.max_attempts)
+        finished = (state["status"] == "valid" or (state["status"] == "provisional" and not state.get("improvable"))
+                    or state.get("failure_reason") or state["attempts"] >= self.max_attempts)
         return "done" if finished else "retry"
 
     def run(self, scenario, on_progress=None):
@@ -727,6 +755,11 @@ class MultiAgentRunner:
                 raise  # an ordinary provider timeout, not the planning budget
             out_of_time = True
         result = dict(state)
+        best = result.get("best")
+        if best and best["rank"] > plan_rank(result.get("status"), len(result.get("uncertain", []))):
+            # a later attempt did worse than an earlier tentative plan, so keep the better one
+            result.update(plan=best["plan"], report=best["report"], status=best["status"], uncertain=best["uncertain"],
+                          failure_reason=None, failure_detail=None)
         if out_of_time:
             last_step = result["trace"][-1]["node"] if result.get("trace") else "start"
             result.update(status="unresolved", failure_reason="time_budget_exhausted",

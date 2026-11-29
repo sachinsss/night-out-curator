@@ -115,6 +115,12 @@ the venue"), the exact-budget and dietary checks stay false, and it still counts
 hard-constraint miss in metrics. A stop known to be non-vegan, known prices over the
 budget, or failed hours/travel make the plan **unresolved**. Vegetarian indicators
 never establish vegan suitability.
+Price-aware selection: each venue carries `fits_budget_share` (its exact price or the top of
+its price guidance against an even share of the budget), which the shortlist and planner
+prompts and the shortlist top-up use to prefer venues likely to fit. If a tentative plan
+has a better untried combination among the checked venues, the planner gets another
+attempt (within the retry limit) and is told what is still unverified; the best plan found
+across attempts is kept, so a retry can never make the result worse.
 Before planning, the browser app compares the request text with the form (stops, vegan,
 budget, party size, start time, cuisine) and stops with a plain list of disagreements;
 pressing the button again plans with the form values. Every unsuccessful or tentative

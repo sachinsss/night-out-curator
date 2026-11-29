@@ -426,6 +426,13 @@ class CompleteShortlistTests(unittest.TestCase):
         self.assertTrue({"r0", "r2"} <= dinners)
         self.assertTrue({"b0", "b1"} <= chosen and len(chosen) <= 12)
 
+    def test_budget_fit_breaks_ties_between_otherwise_equal_venues(self):
+        constraints = {"stop_types": ["dinner"], "budget_pp": 30, "area": {"lat": 33.4, "lon": -111.9}}
+        venues = [{"id": f"r{i}", "name": f"R{i}", "category": "restaurant", "website": "https://x.example", "lat": 33.4, "lon": -111.9,
+                   "price_range_pp": {"low": 10, "high": 50 if i < 3 else 20}} for i in range(6)]
+        chosen = complete_shortlist(set(), venues, constraints, size=3)
+        self.assertEqual(chosen, {"r3", "r4", "r5"})
+
     def test_model_choices_are_kept_and_enough_choices_untouched(self):
         constraints = {"stop_types": ["dinner", "after"], "area": {"lat": 33.4, "lon": -111.9}}
         picks = {"r0", "r1", "r2", "r3", "b0", "b1", "b2", "b3"}
@@ -553,6 +560,52 @@ class TravelAwareScheduleTests(unittest.TestCase):
         self.assertEqual(result["failure_reason"], "closed_at_requested_time")
         self.assertEqual(result["attempts"], 1)
         self.assertEqual(result["explanation"]["kind"], "impossible")
+
+
+class FakeGraph:
+    def __init__(self, states):
+        self.states = states
+
+    def stream(self, state, config, stream_mode):
+        yield from self.states
+
+
+class RetryAndKeepBestTests(unittest.TestCase):
+    def runner(self):
+        return MultiAgentRunner(mock=True, max_attempts=3)
+
+    def test_improvable_tentative_plan_triggers_a_retry(self):
+        runner = self.runner()
+        self.assertEqual(runner.next_step({"status": "provisional", "improvable": True, "attempts": 1}), "retry")
+        self.assertEqual(runner.next_step({"status": "provisional", "improvable": False, "attempts": 1}), "done")
+        self.assertEqual(runner.next_step({"status": "provisional", "improvable": True, "attempts": 3}), "done")
+        self.assertEqual(runner.next_step({"status": "valid", "attempts": 1}), "done")
+
+    def test_a_worse_later_attempt_does_not_replace_the_tentative_plan(self):
+        scenario = {"name": "t", "request": "x", "constraints": {"stop_types": ["dinner"], "target_hour": 19, "budget_pp": 40}}
+        good = {"rank": (2, -1), "plan": {"stops": [{"venue_id": "a"}]}, "report": {"checks": {}, "details": {}, "valid": False},
+                "status": "provisional", "uncertain": [{"note": "n"}]}
+        final = {"scenario": scenario, "attempts": 2, "trace": [], "rejected": [], "candidates": [], "facts": {},
+                 "plan": {"stops": []}, "report": {"checks": {}, "details": {}, "valid": False}, "status": "unresolved",
+                 "failure_reason": "vegan_unverified", "failure_detail": "x", "uncertain": [], "best": good}
+        runner = self.runner()
+        runner.graph = FakeGraph([final])
+        result = runner.run(scenario)
+        self.assertEqual(result["status"], "provisional")
+        self.assertEqual(result["plan"]["stops"], [{"venue_id": "a"}])
+        self.assertIsNone(result["failure_reason"])
+        self.assertEqual(result["uncertain"], [{"note": "n"}])
+
+    def test_a_better_final_attempt_is_kept(self):
+        scenario = {"name": "t", "request": "x", "constraints": {"stop_types": ["dinner"], "target_hour": 19, "budget_pp": 40}}
+        worse = {"rank": (2, -3), "plan": {"stops": [{"venue_id": "old"}]}, "report": {"checks": {}, "details": {}, "valid": False},
+                 "status": "provisional", "uncertain": [1, 2, 3]}
+        final = {"scenario": scenario, "attempts": 2, "trace": [], "rejected": [], "candidates": [], "facts": {},
+                 "plan": {"stops": [{"venue_id": "new"}]}, "report": {"checks": {}, "details": {}, "valid": True},
+                 "status": "valid", "uncertain": [], "best": worse}
+        runner = self.runner()
+        runner.graph = FakeGraph([final])
+        self.assertEqual(runner.run(scenario)["plan"]["stops"], [{"venue_id": "new"}])
 
 
 class VeganSnippetTests(unittest.TestCase):
@@ -710,7 +763,7 @@ class PromptSizeTests(unittest.TestCase):
                  "vegetarian_indicator": True}
         view = shortlist_view(venue, {"lat": 33.4255, "lon": -111.94})
         self.assertEqual(set(view), {"id", "name", "category", "cuisine", "price_range_pp", "price_level",
-                                     "vegetarian_indicator", "has_website", "distance_m"})
+                                     "vegetarian_indicator", "has_website", "fits_budget_share", "distance_m"})
         self.assertTrue(view["has_website"])
         self.assertTrue(100 < view["distance_m"] < 125)
         self.assertLess(len(json.dumps(view)), len(json.dumps(llm_view(venue))) / 2)

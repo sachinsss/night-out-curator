@@ -1,4 +1,6 @@
 """Independent pilot evaluator for variable-length itineraries."""
+import itertools
+
 from eval.evaluate import GT, _haversine
 
 
@@ -65,6 +67,50 @@ def _price_ceiling(venue):
     if venue.get("price_per_person") is not None:
         return venue["price_per_person"]
     return (venue.get("price_range_pp") or {}).get("high")
+
+
+def price_fit(venue, share):
+    """Does this venue's price evidence fit a per-stop share of the budget? True/False, or None when unknown."""
+    ceiling = _price_ceiling(venue)
+    return None if ceiling is None or share is None else ceiling <= share
+
+
+def plan_rank(status, uncertain_count):
+    """Higher is better: verified, then tentative with fewer unverified claims, then unresolved."""
+    return (3, 0) if status == "valid" else (2, -uncertain_count) if status == "provisional" else (1, 0)
+
+
+def better_alternative_exists(plan, facts, constraints, rejected, current_rank):
+    """Is there an untried combination of the venues already checked that would rank higher than the current plan?
+
+    Travel is judged optimistically here (real legs are fetched only for the plan actually chosen), so this only
+    decides whether another planning attempt is worth its cost; the Critic still verifies whatever is proposed."""
+    types = requested_types(constraints)
+    pools = [[venue for venue in facts.values() if venue.get("category") in CATEGORIES.get(kind, {kind})] for kind in types]
+    tried = [list(ids) for ids in rejected]
+    for combination in itertools.product(*pools):
+        ids = [venue["id"] for venue in combination]
+        if len(set(ids)) != len(ids) or ids in tried:
+            continue
+        candidate = {"stops": [{"venue_id": venue_id} for venue_id in ids]}
+        report = verify(candidate, constraints, facts)
+        if any(not report["checks"].get(name, True) for name in ("hours", "cuisine", "structure")):
+            continue
+        max_walk = constraints.get("max_walk_m", 1200)
+        if not constraints.get("allow_transit", True) and any(
+                _haversine((a["lat"], a["lon"]), (b["lat"], b["lon"])) > max_walk
+                for a, b in zip(combination, combination[1:])):
+            continue
+        report["checks"]["travel"] = True
+        report["valid"] = all(report["checks"].values())
+        if report["valid"]:
+            rank = plan_rank("valid", 0)
+        else:
+            assessment = tentative_assessment(candidate, constraints, facts, {**report, "valid": False})
+            rank = plan_rank("provisional", len(assessment["uncertain"])) if "uncertain" in assessment else plan_rank("unresolved", 0)
+        if rank > current_rank:
+            return True
+    return False
 
 
 def tentative_assessment(plan, constraints, facts, report):
