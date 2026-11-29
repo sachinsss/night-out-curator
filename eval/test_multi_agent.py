@@ -485,7 +485,7 @@ class VeganGroundingIntegrationTests(unittest.TestCase):
         with patch("llm.get_llm", return_value=SlowLlm()):
             runner = MultiAgentRunner(mock=False, live_discovery=True)
         page = {"url": "https://venue.example/", "text": "Dairy-Free Vegan Ice Cream Flavors", "source": "live_approved_venue_page",
-                "cache_hit": False}
+                "cache_hit": False, "mentions": {"vegan": True}}
         venue = {"id": "v1", "name": "V", "category": "dessert", "website": "https://venue.example/"}
         state = {"scenario": {"constraints": {"vegan_required": True}}}
         with patch.object(runner.store, "fetch_webpage", return_value=page), patch.object(runner, "call_model", return_value=extracted):
@@ -495,6 +495,37 @@ class VeganGroundingIntegrationTests(unittest.TestCase):
         record, event = self.enrich({"vegan": True, "vegan_quote": "Dairy-Free Vegan Ice Cream Flavors"})
         self.assertIs(record["vegan"], True)
         self.assertFalse(event.get("vegan_ungrounded"))
+
+    def run_enrich(self, mentions, vegan_required):
+        with patch("llm.get_llm", return_value=SlowLlm()):
+            runner = MultiAgentRunner(mock=False, live_discovery=True)
+        page = {"url": "https://venue.example/", "text": "Welcome to our bar", "source": "live_approved_venue_page",
+                "cache_hit": False, "mentions": mentions, "pages_read": 2}
+        venue = {"id": "v1", "name": "V", "category": "bar", "website": "https://venue.example/"}
+        state = {"scenario": {"constraints": {"vegan_required": vegan_required}}}
+        calls = []
+        with patch.object(runner.store, "fetch_webpage", return_value=page), \
+                patch.object(runner, "call_model", side_effect=lambda *a, **k: calls.append(1) or {"vegan": None}):
+            record, event = runner.enrich_venue(state, venue)
+        return record, event, calls
+
+    def test_page_without_vegan_mention_skips_the_model_call_when_vegan_is_required(self):
+        record, event, calls = self.run_enrich({"vegan": False, "vegetarian": False, "price": False}, True)
+        self.assertEqual(calls, [])
+        self.assertEqual(event["skipped"], "no_vegan_mention")
+        self.assertEqual(record["id"], "v1")
+        self.assertNotIn("vegan", record)
+
+    def test_page_without_vegan_mention_is_still_extracted_when_vegan_is_not_required(self):
+        _, event, calls = self.run_enrich({"vegan": False}, False)
+        self.assertEqual(calls, [1])
+        self.assertNotIn("skipped", event)
+
+    def test_skipped_venues_appear_in_diagnostics(self):
+        _, event, _ = self.run_enrich({"vegan": False}, True)
+        result = {"status": "unresolved", "trace": [{"node": "enrichment", "observation": [event]}]}
+        venues = MultiAgentRunner.diagnostics(result)["enrichment"]["venues"]
+        self.assertEqual(venues[0]["outcome"], "skipped_no_vegan_mention")
 
     def test_vegan_claim_with_invented_quote_is_dropped(self):
         record, event = self.enrich({"vegan": True, "vegan_quote": "Everything here is vegan"})

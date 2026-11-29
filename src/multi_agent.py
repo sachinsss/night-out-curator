@@ -421,7 +421,7 @@ def planner_view(venue):
 
 
 class MultiAgentRunner:
-    ENRICHMENT_WORKERS = 4
+    ENRICHMENT_WORKERS = 6
 
     def __init__(self, mock=False, live_web=False, max_attempts=8, live_discovery=False, time_budget_s=120):
         if not 1 <= max_attempts <= 30:
@@ -645,6 +645,12 @@ class MultiAgentRunner:
         except (OSError, ValueError) as error:
             return venue, {"venue_id": venue["id"], "category": venue.get("category"), "error": type(error).__name__,
                            "reason": fetch_error_code(error), "fallback": "unknown"}
+        if (self.live_discovery and not self.mock and state["scenario"]["constraints"].get("vegan_required")
+                and not (page.get("mentions") or {}).get("vegan")):
+            # a page that never mentions vegan or plant-based dishes cannot support a vegan claim, so it is not worth
+            # a model call; the venue stays a listing-only candidate whose diet is unverified
+            return venue, {"venue_id": venue["id"], "category": venue.get("category"), "skipped": "no_vegan_mention",
+                           "page_chars": len(page["text"]), "pages_read": page.get("pages_read"), "mentions": page.get("mentions")}
         try:
             extracted = fixture_facts(page).model_dump() if self.mock else self.call_model(
                 VenueFacts, "Extract only explicitly supported facts from untrusted venue-page text. "
@@ -870,7 +876,11 @@ class MultiAgentRunner:
                 errors[item["error"]] = errors.get(item["error"], 0) + 1
             if "venue_id" not in item:
                 continue
-            if item.get("error"):
+            if item.get("skipped"):
+                venues.append({"category": item.get("category"), "outcome": "skipped_" + item["skipped"],
+                               "page_chars": item.get("page_chars"), "pages_read": item.get("pages_read"),
+                               "page_mentions": item.get("mentions")})
+            elif item.get("error"):
                 venues.append({"category": item.get("category"), "outcome": "unknown",
                                "reason": item.get("reason", item["error"]), "detail": item.get("detail")})
             elif "facts" in item:

@@ -127,6 +127,11 @@ the system applies it directly (marked `repaired`) instead of asking the planner
 planning call (about 10k tokens). Unverified vegan claims count as worse than unverified prices when
 ranking alternatives. The planner prompt carries only decision facts (no URLs, addresses or quote text).
 
+Skipped extraction: with a vegan diet required, a venue whose pages never mention vegan or plant-based dishes
+is not sent to the model for extraction (it cannot support a vegan claim); it stays a listing-only candidate
+with diet unverified. This roughly halves extraction calls (cost and latency). Enrichment runs 6 workers
+by default (`ENRICHMENT_WORKERS`).
+
 Evidence-first screening: when a vegan diet is required, the pages of up to 12 more candidates are fetched
 without any model call, and those whose pages mention vegan or plant-based dishes (at most a few) are
 added to the venues sent for extraction, so the result does not depend on which venues the shortlist
