@@ -775,7 +775,7 @@ class PromptSizeTests(unittest.TestCase):
 
     def test_planner_failures_are_visible_in_diagnostics(self):
         result = {"status": "unresolved", "trace": [{"node": "planner", "observation": {"stops": [], "error": "TimeoutError"}}]}
-        self.assertEqual(MultiAgentRunner.diagnostics(result)["planner"], [{"stops": 0, "error": "TimeoutError", "detail": None}])
+        self.assertEqual(MultiAgentRunner.diagnostics(result)["planner"], [{"stops": 0, "venue_ids": [], "error": "TimeoutError", "detail": None}])
 
 
 class SlowStructured(FakeStructured):

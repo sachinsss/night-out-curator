@@ -785,6 +785,7 @@ class MultiAgentRunner:
         attempts = [{"checks": event["observation"]["checks"],
                      "evidence_gaps": event["observation"]["details"].get("evidence_gaps", []),
                      "tentative_blocker": event["observation"]["details"].get("tentative_blocker"),
+                     "improvable": event["observation"]["details"].get("improvable"),
                      "valid": event["observation"]["valid"]}
                     for event in trace if event["node"] == "critic"]
         enrichment = next((event["observation"] for event in trace if event["node"] == "enrichment"), [])
@@ -807,7 +808,8 @@ class MultiAgentRunner:
             else:
                 venues.append({"category": None, "outcome": "listing_only"})
         discovery = next((event["observation"] for event in trace if event["node"] == "discovery"), {})
-        planner = [{"stops": len(event["observation"].get("stops", [])), "error": event["observation"].get("error"),
+        planner = [{"stops": len(event["observation"].get("stops", [])),
+                    "venue_ids": [stop.get("venue_id") for stop in event["observation"].get("stops", [])], "error": event["observation"].get("error"),
                     "detail": event["observation"].get("detail")} for event in trace if event["node"] == "planner"]
         shortlist_error = next(({"reason": item.get("reason"), "detail": item.get("detail")}
                                 for item in enrichment if "venue_id" not in item and item.get("error")), None)
