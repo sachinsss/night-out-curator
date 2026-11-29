@@ -141,3 +141,5 @@ footer{background:var(--navy);color:#c9cfe8;border:0;max-width:none;margin-top:2
 @media(min-width:1100px){.controls{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow-y:auto}}
 
 .map-column:has(#side-route:empty){display:none}
+
+.field-help{display:block;font-size:10px;color:var(--muted);margin:6px 0 16px;line-height:1.5}

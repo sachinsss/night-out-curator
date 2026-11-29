@@ -201,7 +201,7 @@ function renderResult(result) {
   const total = result.report?.details?.total_pp;
   const estimatedRange = result.report?.details?.estimated_range_pp;
   byId('summary').hidden = false;
-  byId('summary').innerHTML = [[total == null ? estimatedRange ? `$${estimatedRange.low}-${estimatedRange.high}` : 'Unknown' : `$${Number(total).toLocaleString('en-US', {maximumFractionDigits:2})}`, provisional ? 'Price guidance / person' : 'Estimated / person'], [stops.length, 'Stops'], [`${Number(metrics.latency_seconds || 0).toFixed(1)}s`, 'Run time'], [metrics.llm_calls || 0, 'LLM calls']].map(([value, label]) => `<div class="stat"><strong>${escapeHtml(value)}</strong><span>${label}</span></div>`).join('');
+  byId('summary').innerHTML = [[total == null ? estimatedRange ? `$${estimatedRange.low}-${estimatedRange.high}` : 'Unknown' : `$${Number(total).toLocaleString('en-US', {maximumFractionDigits:2})}`, provisional ? 'Price guidance / person' : 'Estimated / person'], [stops.length, 'Stops'], [result.attempts ?? '-', 'Plan attempts'], [`${Number(metrics.latency_seconds || 0).toFixed(1)}s`, 'Run time'], [metrics.llm_calls || 0, 'LLM calls']].map(([value, label]) => `<div class="stat"><strong>${escapeHtml(value)}</strong><span>${label}</span></div>`).join('');
   const labels = {structure:'Stops',budget:'Budget',dietary:'Diet',hours:'Hours',travel:'Travel'};
   byId('checks').innerHTML = Object.entries(result.report?.checks || {}).map(([key, passed]) => `<span class="check ${passed ? '' : 'fail'}">${icon(passed ? 'check' : 'x')}${labels[key] || escapeHtml(key)}</span>`).join('');
   byId('stops-output').innerHTML = stops.length ? stops.map((stop, index) => {

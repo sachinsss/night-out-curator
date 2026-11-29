@@ -31,12 +31,25 @@ class UITests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             UIRequest.model_validate(self.payload)
 
+    def test_retry_limit_is_user_chosen_within_1_to_8(self):
+        for value in (1, 5, 8):
+            self.payload["max_attempts"] = value
+            self.assertEqual(UIRequest.model_validate(self.payload).max_attempts, value)
+        for value in (0, 9):
+            self.payload["max_attempts"] = value
+            with self.assertRaises(ValidationError):
+                UIRequest.model_validate(self.payload)
+
+    def test_retry_limit_defaults_to_three(self):
+        self.payload.pop("max_attempts", None)
+        self.assertEqual(UIRequest.model_validate(self.payload).max_attempts, 3)
+
     def test_real_mode_is_forwarded(self):
         self.payload["mock"] = False
         with patch("run_ui.MultiAgentRunner") as runner:
             runner.return_value.run.return_value = {}
             run_request(self.payload)
-        runner.assert_called_once_with(mock=False, max_attempts=8, live_discovery=False)
+        runner.assert_called_once_with(mock=False, max_attempts=3, live_discovery=False)
 
     def test_live_area_passed_to_provider(self):
         self.payload.update(data_mode="live", search_area="phoenix", radius_m=12000)

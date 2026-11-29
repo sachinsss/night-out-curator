@@ -221,7 +221,7 @@ require `AWS_SESSION_TOKEN`. Do not put credentials in chat or commit them.
 ```bash
 python scripts/check_bedrock.py
 python scripts/check_bedrock.py --invoke
-python run_multi_agent.py --scenario examples/test1.json --max-attempts 2 --output artifacts/bedrock_flow.json
+python run_multi_agent.py --scenario examples/test1.json --max-attempts 2 --output artifacts/bedrock_flow.json  # 1-8 attempts, default 3
 ```
 
 The first command only checks presence; `--invoke` sends one small request.

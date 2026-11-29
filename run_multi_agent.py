@@ -19,7 +19,7 @@ def main():
     parser.add_argument("--live-web", action="store_true")
     parser.add_argument("--live-discovery", action="store_true")
     parser.add_argument("--venue-provider", choices=["geoapify", "google"])
-    parser.add_argument("--max-attempts", type=int, default=8)
+    parser.add_argument("--max-attempts", type=int, default=3, choices=range(1, 9), metavar="1-8", help="planning attempts before giving up (default 3)")
     parser.add_argument("--time-budget", type=float, default=120, help="seconds before planning stops with an explained result")
     parser.add_argument("--output", default="artifacts/demo.json")
     args = parser.parse_args()
