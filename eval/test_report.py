@@ -61,6 +61,15 @@ class ReportTests(unittest.TestCase):
         self.assertIn("| Mood and usefulness >= 4.0 | 4.2 / 4.1 (12 plans) | met |", text)
         self.assertIn("## Human ratings", text)
 
+    def test_failed_human_targets_are_marked_not_met(self):
+        ratings = {"systems": {"full": {"mood_mean": 3.1, "usefulness_mean": 3.9, "would_follow_rate": 0.4, "items": 9, "meets_4_0": False}},
+                   "agreement": {"within_one_point_rate": None, "multi_rater_items": 0}}
+        factcheck = {"factual_accuracy": 0.8, "judged": 20, "meets_95": False}
+        folder, text = self.build({"rating_results.json": ratings, "factcheck_results.json": factcheck})
+        self.addCleanup(folder.cleanup)
+        self.assertIn("| Factual accuracy >= 0.95 | 0.8 (20 judged) | NOT met |", text)
+        self.assertIn("| Mood and usefulness >= 4.0 | 3.1 / 3.9 (9 plans) | NOT met |", text)
+
     def test_missing_summary_stops_with_a_clear_message(self):
         module = load_report_module()
         with tempfile.TemporaryDirectory() as folder:

@@ -324,6 +324,51 @@ on purpose (one tool-using agent), so the full multi-agent project can measurabl
 > Cost and keys: every data source is free and needs no credit card. The only paid part is the LLM,
 > and even that has free, no-card options (Gemini Flash free tier, or local Ollama).
 
+## Live comparison, human ratings and the results report
+
+These commands measure the system against the milestone targets. Run them from the repository root inside the
+project virtual environment, with the model and Google keys in `.env`. They call live services, so expect real
+model and Google costs (a full run of 13 scenarios and 4 systems is roughly a few dollars and 20 to 40 minutes).
+
+```bash
+python3 eval/compare_live.py                  # 13 live scenarios x 4 systems, resumable
+python3 eval/compare_live.py --only vegan_dinner_after --repeats 3   # a single scenario, repeated
+python3 eval/compare_live.py --summarize-only # rebuild the tables from finished rows
+python3 scripts/make_rating_sheet.py          # blinded sheet for human raters
+python3 scripts/score_ratings.py rater1.csv rater2.csv rater3.csv
+python3 scripts/make_factcheck_sheet.py --size 40
+python3 scripts/score_factcheck.py artifacts/private/factcheck_sheet.csv
+python3 scripts/make_report.py                # writes reports/results.md from measured numbers only
+```
+
+Systems compared (same model, same discovered venues, same referee):
+`full` is this system; `single_call` is its planner prompt run once over the same evidence, with no Critic loop,
+retries or repairs; `react` is a tool-using agent (list venues, read a venue page, weather) in one free-form pass;
+`listing_only` is one model call over the Google listings alone. The scenario set is `eval/live_scenarios.json`
+(vegan and non-vegan, 1 to 3 stops, several areas and budgets, plus two impossible requests that should be declined).
+The outing date defaults to the next Friday (`--date` overrides it).
+
+Metric definitions (feasible scenarios unless stated):
+- *hard-constraint satisfaction*: mean share of checks passed per run (structure, budget, dietary, hours, travel,
+  cuisine when asked); a run with no plan scores 0.
+- *valid-plan rate*: share of runs where every check passes. Unknown never counts as a pass, so the budget check
+  needs an exact per-person price. *Valid excluding price evidence* leaves out only that check.
+- *unflagged diet violations*: share of vegan runs whose plan has a stop with no vegan evidence that the plan did not
+  flag as uncertain. Baselines flag nothing, so any unverified vegan stop counts.
+- *claims evidenced or flagged*: every diet, price, hours and travel claim in a presented plan is evidenced (a
+  verified fact), flagged (listed as uncertain) or unsupported; the rate is (evidenced + flagged) / all claims.
+- *latency and cost*: end to end per request, including discovery and evidence collection. A baseline that
+  consumes the full system's evidence is charged for collecting it.
+- *infeasible abstention*: share of the impossible scenarios where no plan was presented.
+- *mood, usefulness and factual accuracy* come from people (`docs/rating_protocol.md`).
+
+Limits to state with any result: the referee shares its rules with the system's Critic, so the comparison shows what
+the loop adds rather than independently auditing the rules; party capacity and live availability are not verified;
+few scenarios and live data make small differences unreliable. Raw Google Maps content is never saved in result
+files; `artifacts/private/` holds venue names for raters and is ignored by Git.
+
+Demo walkthrough: `docs/demo_script.md`.
+
 ## What it does (the agent loop)
 
 ```
