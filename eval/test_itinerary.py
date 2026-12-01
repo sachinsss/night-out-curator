@@ -272,3 +272,58 @@ class BetterAlternativeTests(unittest.TestCase):
     def test_already_tried_combinations_are_not_counted(self):
         tried = [["pricey", "sweet"], ["cheap", "sweet"]]
         self.assertFalse(better_alternative_exists({}, self.facts(), self.CONSTRAINTS, tried, self.current_rank()))
+
+
+class ClaimAuditTests(unittest.TestCase):
+    CONSTRAINTS = {"stop_types": ["dinner", "dessert"], "target_hour": 19, "budget_pp": 40, "vegan_required": True}
+
+    def facts(self, **overrides):
+        base = {"lat": 33.4255, "lon": -111.94, "close_hour": 26}
+        return {"d": {"id": "d", "category": "restaurant", "vegan": True, "price_per_person": 20, **base},
+                "s": {"id": "s", "category": "dessert", "vegan": overrides.get("vegan", True),
+                      "price_per_person": overrides.get("price"), **base}}
+
+    def plan(self, verified=True):
+        return {"stops": [{"venue_id": "d"}, {"venue_id": "s"}],
+                "legs": [{"from_id": "d", "to_id": "s", "mode": "walk", "verified": verified, "minutes": 5}]}
+
+    def statuses(self, audit):
+        return {(item["claim"], item["stop"]): item["status"] for item in audit}
+
+    def test_fully_evidenced_plan_has_no_unsupported_claims(self):
+        from eval.audit import audit_summary, claim_audit
+        audit = claim_audit(self.plan(), self.CONSTRAINTS, self.facts(price=15))
+        self.assertEqual(audit_summary(audit)["unsupported"], 0)
+        self.assertEqual(audit_summary(audit)["evidenced_or_flagged"], 1.0)
+
+    def test_missing_evidence_is_unsupported_unless_flagged(self):
+        from eval.audit import claim_audit
+        facts = self.facts(vegan=None, price=None)
+        plain = self.statuses(claim_audit(self.plan(), self.CONSTRAINTS, facts))
+        self.assertEqual(plain[("diet", 1)], "unsupported")
+        self.assertEqual(plain[("price", 1)], "unsupported")
+        flagged = self.statuses(claim_audit(self.plan(), self.CONSTRAINTS, facts, [{"venue_id": "s", "claim": "vegan"},
+                                                                                    {"venue_id": "s", "claim": "price"}]))
+        self.assertEqual(flagged[("price", 1)], "flagged")
+        self.assertEqual(flagged[("diet", 1)], "flagged")
+
+    def test_unverified_travel_leg_is_unsupported(self):
+        from eval.audit import claim_audit
+        audit = self.statuses(claim_audit(self.plan(verified=False), self.CONSTRAINTS, self.facts(price=15)))
+        self.assertEqual(audit[("travel", 0)], "unsupported")
+
+    def test_empty_plan_has_no_claims(self):
+        from eval.audit import audit_summary, claim_audit
+        self.assertEqual(claim_audit({"stops": []}, self.CONSTRAINTS, {}), [])
+        self.assertIsNone(audit_summary([])["evidenced_or_flagged"])
+
+
+class NullPriceTests(unittest.TestCase):
+    def test_a_record_with_an_explicit_null_price_fails_budget_instead_of_crashing(self):
+        base = {"lat": 33.4255, "lon": -111.94, "close_hour": 26}
+        facts = {"d": {"id": "d", "category": "restaurant", "price_per_person": None, **base},
+                 "s": {"id": "s", "category": "dessert", "price_per_person": 10, **base}}
+        plan = {"stops": [{"venue_id": "d"}, {"venue_id": "s"}]}
+        report = verify(plan, {"stop_types": ["dinner", "dessert"], "target_hour": 19, "budget_pp": 40}, facts)
+        self.assertFalse(report["checks"]["budget"])
+        self.assertIsNone(report["details"]["total_pp"])

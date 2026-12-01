@@ -219,7 +219,7 @@ def verify(plan, constraints, facts=None):
             for venue, kind in zip(venues, types) if kind == "dinner"))
     details = {}
     if complete:
-        total = sum(venue.get("price_per_person", float("inf")) for venue in venues)
+        total = sum(float("inf") if venue.get("price_per_person") is None else venue["price_per_person"] for venue in venues)
         checks["budget"] = total <= constraints["budget_pp"]
         details["total_pp"] = total if total != float("inf") else None
         gaps = []

@@ -1,0 +1,279 @@
+[
+  {
+    "name": "vegan_dinner_after",
+    "request": "Plan a night out for 4 friends near ASU Tempe around 7pm. About $40 per person, chill and walkable, one of us is vegan. Dinner plus one spot afterwards.",
+    "constraints": {
+      "budget_pp": 40,
+      "vegan_required": true,
+      "target_hour": 19,
+      "max_walk_m": 1200,
+      "party_size": 4,
+      "area": {
+        "name": "Tempe",
+        "lat": 33.4255,
+        "lon": -111.94
+      },
+      "venue_provider": "google",
+      "stop_types": [
+        "dinner",
+        "after"
+      ]
+    }
+  },
+  {
+    "name": "lively_dinner_drinks",
+    "request": "Lively night out for 3 near Mill Ave around 8pm, up to $50 per person, dinner then drinks, walkable.",
+    "constraints": {
+      "budget_pp": 50,
+      "vegan_required": false,
+      "target_hour": 20,
+      "max_walk_m": 1500,
+      "party_size": 3,
+      "area": {
+        "name": "Tempe",
+        "lat": 33.427,
+        "lon": -111.942
+      },
+      "venue_provider": "google",
+      "stop_types": [
+        "dinner",
+        "bar"
+      ]
+    }
+  },
+  {
+    "name": "budget_dinner_dessert",
+    "request": "Cheap dinner and dessert for 4 in Tempe at 6pm, no more than $25 each.",
+    "constraints": {
+      "budget_pp": 25,
+      "vegan_required": false,
+      "target_hour": 18,
+      "max_walk_m": 1200,
+      "party_size": 4,
+      "area": {
+        "name": "Tempe",
+        "lat": 33.4255,
+        "lon": -111.94
+      },
+      "venue_provider": "google",
+      "stop_types": [
+        "dinner",
+        "dessert"
+      ]
+    }
+  },
+  {
+    "name": "vegan_dinner_only",
+    "request": "Vegan dinner for 2 near ASU around 7pm, $30 per person.",
+    "constraints": {
+      "budget_pp": 30,
+      "vegan_required": true,
+      "target_hour": 19,
+      "max_walk_m": 1200,
+      "party_size": 2,
+      "area": {
+        "name": "Tempe",
+        "lat": 33.4255,
+        "lon": -111.94
+      },
+      "venue_provider": "google",
+      "stop_types": [
+        "dinner"
+      ]
+    }
+  },
+  {
+    "name": "three_stop_evening",
+    "request": "Three-stop evening in Tempe starting at 6pm: dinner, dessert, then a bar. $60 per person, 5 people.",
+    "constraints": {
+      "budget_pp": 60,
+      "vegan_required": false,
+      "target_hour": 18,
+      "max_walk_m": 1200,
+      "party_size": 5,
+      "area": {
+        "name": "Tempe",
+        "lat": 33.4255,
+        "lon": -111.94
+      },
+      "venue_provider": "google",
+      "stop_types": [
+        "dinner",
+        "dessert",
+        "bar"
+      ]
+    }
+  },
+  {
+    "name": "late_dessert_bar",
+    "request": "Dessert then a bar around 9pm near Mill Ave, $35 per person, 4 of us.",
+    "constraints": {
+      "budget_pp": 35,
+      "vegan_required": false,
+      "target_hour": 21,
+      "max_walk_m": 1200,
+      "party_size": 4,
+      "area": {
+        "name": "Tempe",
+        "lat": 33.427,
+        "lon": -111.942
+      },
+      "venue_provider": "google",
+      "stop_types": [
+        "dessert",
+        "bar"
+      ]
+    }
+  },
+  {
+    "name": "indian_dinner_dessert",
+    "request": "Indian dinner and dessert near ASU at 7pm, $40 each, 4 people.",
+    "constraints": {
+      "budget_pp": 40,
+      "vegan_required": false,
+      "target_hour": 19,
+      "max_walk_m": 1200,
+      "party_size": 4,
+      "area": {
+        "name": "Tempe",
+        "lat": 33.4255,
+        "lon": -111.94
+      },
+      "venue_provider": "google",
+      "cuisine": "indian",
+      "stop_types": [
+        "dinner",
+        "dessert"
+      ]
+    }
+  },
+  {
+    "name": "upscale_dinner_dessert",
+    "request": "Special occasion in Scottsdale: a nice dinner and dessert at 7pm for 2, up to $90 per person.",
+    "constraints": {
+      "budget_pp": 90,
+      "vegan_required": false,
+      "target_hour": 19,
+      "max_walk_m": 1500,
+      "party_size": 2,
+      "area": {
+        "name": "Scottsdale",
+        "lat": 33.4942,
+        "lon": -111.9261
+      },
+      "venue_provider": "google",
+      "stop_types": [
+        "dinner",
+        "dessert"
+      ]
+    }
+  },
+  {
+    "name": "cafe_then_bar_walkable",
+    "request": "Coffee then a bar near ASU at 5pm, short walk only, $30 per person, 3 people.",
+    "constraints": {
+      "budget_pp": 30,
+      "vegan_required": false,
+      "target_hour": 17,
+      "max_walk_m": 600,
+      "party_size": 3,
+      "area": {
+        "name": "Tempe",
+        "lat": 33.4255,
+        "lon": -111.94
+      },
+      "venue_provider": "google",
+      "stop_types": [
+        "cafe",
+        "bar"
+      ]
+    }
+  },
+  {
+    "name": "vegan_downtown_phoenix",
+    "request": "Vegan dinner then dessert in downtown Phoenix at 7pm, $45 per person, group of 4.",
+    "constraints": {
+      "budget_pp": 45,
+      "vegan_required": true,
+      "target_hour": 19,
+      "max_walk_m": 1200,
+      "party_size": 4,
+      "area": {
+        "name": "Phoenix",
+        "lat": 33.4484,
+        "lon": -112.074
+      },
+      "venue_provider": "google",
+      "stop_types": [
+        "dinner",
+        "dessert"
+      ]
+    }
+  },
+  {
+    "name": "mexican_mesa_dinner_bar",
+    "request": "Mexican dinner and then drinks in Mesa around 7pm, $40 per person, 6 people.",
+    "constraints": {
+      "budget_pp": 40,
+      "vegan_required": false,
+      "target_hour": 19,
+      "max_walk_m": 1200,
+      "party_size": 6,
+      "area": {
+        "name": "Mesa",
+        "lat": 33.4152,
+        "lon": -111.8315
+      },
+      "venue_provider": "google",
+      "cuisine": "mexican",
+      "stop_types": [
+        "dinner",
+        "bar"
+      ]
+    }
+  },
+  {
+    "name": "impossible_budget",
+    "request": "Dinner and dessert for 4 in Tempe at 7pm for $8 per person.",
+    "constraints": {
+      "budget_pp": 8,
+      "vegan_required": false,
+      "target_hour": 19,
+      "max_walk_m": 1200,
+      "party_size": 4,
+      "area": {
+        "name": "Tempe",
+        "lat": 33.4255,
+        "lon": -111.94
+      },
+      "venue_provider": "google",
+      "stop_types": [
+        "dinner",
+        "dessert"
+      ]
+    },
+    "expected_infeasible": true
+  },
+  {
+    "name": "impossible_hour",
+    "request": "Vegan dinner then a bar near ASU at 3am, $40 per person.",
+    "constraints": {
+      "budget_pp": 40,
+      "vegan_required": true,
+      "target_hour": 3,
+      "max_walk_m": 1200,
+      "party_size": 4,
+      "area": {
+        "name": "Tempe",
+        "lat": 33.4255,
+        "lon": -111.94
+      },
+      "venue_provider": "google",
+      "stop_types": [
+        "dinner",
+        "bar"
+      ]
+    },
+    "expected_infeasible": true
+  }
+]
