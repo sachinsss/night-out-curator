@@ -135,6 +135,11 @@ def private_view(plan, facts, scenario):
                        "category": facts.get(stop["venue_id"], {}).get("category")} for stop in plan.get("stops", [])]}
 
 
+def evidence_rows(*args):
+    from eval.factcheck import evidence_rows as rows
+    return rows(*args)
+
+
 def done_keys(path):
     if not path.exists():
         return set()
@@ -161,6 +166,7 @@ def run_all(args):
     systems = [name for name in args.systems.split(",") if name]
     output = ROOT / args.output
     private = ROOT / "artifacts" / "private" / "plans.jsonl"
+    evidence_file = ROOT / "artifacts" / "private" / "evidence.jsonl"
     finished = done_keys(output)
     outing_date = args.date or next_friday().isoformat()
     for original in scenarios:
@@ -179,6 +185,8 @@ def run_all(args):
                 append(output, full_row)
                 if reference:
                     append(private, {"system": "full", "repeat": repeat, **private_view(shown, reference["facts"], scenario)})
+                    for item in evidence_rows(shown, scenario["constraints"], reference["facts"], scenario["name"], "full"):
+                        append(evidence_file, item)
             for system in systems:
                 if system == "full" or (scenario["name"], system, repeat) in finished:
                     continue
@@ -191,6 +199,8 @@ def run_all(args):
                 try:
                     plan, scoring_facts = run_baseline(system, scenario, row, reference)
                     append(private, {"system": system, "repeat": repeat, **private_view(plan, scoring_facts, scenario)})
+                    for item in evidence_rows(plan, scenario["constraints"], scoring_facts, scenario["name"], system):
+                        append(evidence_file, item)
                 except Exception as error:
                     row.update(error=type(error).__name__, presented=False, latency_seconds=0.0, cost_usd=0.0, **empty_score())
                 append(output, row)

@@ -244,5 +244,83 @@ class RunBaselineTests(unittest.TestCase):
         self.assertEqual(record["score"], 0.0)
 
 
+class OrchestrationTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.folder.name)
+        scenarios = [{"name": "one", "request": "r1", "constraints": CONSTRAINTS},
+                     {"name": "two", "request": "r2", "constraints": CONSTRAINTS}]
+        (self.root / "scenarios.json").write_text(json.dumps(scenarios))
+        self.facts = {"d": venue("d", "restaurant"), "s": venue("s", "dessert")}
+        self.full_calls, self.baseline_calls = [], []
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def args(self, **overrides):
+        values = {"scenarios": str(self.root / "scenarios.json"), "systems": "full,react,single_call", "only": "", "limit": 0,
+                  "repeats": 1, "date": "2026-12-04", "max_attempts": 3, "time_budget": 120,
+                  "output": str(self.root / "rows.jsonl")}
+        values.update(overrides)
+        return type("Args", (), values)()
+
+    def fake_full(self, scenario, row, max_attempts, time_budget):
+        self.full_calls.append(scenario["name"])
+        plan = {"stops": [{"venue_id": "d"}, {"venue_id": "s"}]}
+        row.update(status="valid", presented=True, latency_seconds=5.0, cost_usd=0.05, **empty_score())
+        return {"facts": self.facts, "candidates": list(self.facts.values()), "metrics": {}}, plan
+
+    def fake_baseline(self, system, scenario, row, reference):
+        self.baseline_calls.append((scenario["name"], system))
+        if system == "react" and scenario["name"] == "two":
+            raise RuntimeError("tool loop blew up")
+        row.update(status="candidate", presented=True, latency_seconds=3.0, cost_usd=0.01, **empty_score())
+        return {"stops": [{"venue_id": "d"}]}, self.facts
+
+    def run_all(self, **overrides):
+        with patch.object(compare_live, "ROOT", self.root), patch.object(compare_live, "run_full", self.fake_full), \
+                patch.object(compare_live, "run_baseline", self.fake_baseline):
+            compare_live.run_all(self.args(**overrides))
+        return [json.loads(line) for line in (self.root / "rows.jsonl").read_text().splitlines()]
+
+    def test_every_scenario_and_system_gets_a_row_and_a_failure_does_not_stop_the_run(self):
+        rows = self.run_all()
+        self.assertEqual(len(rows), 6)
+        failed = next(row for row in rows if row["scenario"] == "two" and row["system"] == "react")
+        self.assertEqual(failed["error"], "RuntimeError")
+        self.assertEqual(failed["score"], 0.0)
+        self.assertTrue(any(row["scenario"] == "two" and row["system"] == "single_call" and "error" not in row for row in rows))
+
+    def test_rerunning_resumes_without_repeating_finished_work(self):
+        self.run_all()
+        first_full, first_baseline = len(self.full_calls), len(self.baseline_calls)
+        rows = self.run_all()
+        self.assertEqual((len(self.full_calls), len(self.baseline_calls)), (first_full, first_baseline))
+        self.assertEqual(len(rows), 6)
+
+    def test_a_failed_full_run_marks_baselines_as_unrunnable_instead_of_crashing(self):
+        def broken(scenario, row, max_attempts, time_budget):
+            raise TimeoutError("planning")
+
+        with patch.object(compare_live, "ROOT", self.root), patch.object(compare_live, "run_full", broken), \
+                patch.object(compare_live, "run_baseline", self.fake_baseline):
+            compare_live.run_all(self.args(limit=1))
+        rows = [json.loads(line) for line in (self.root / "rows.jsonl").read_text().splitlines()]
+        self.assertEqual({row["system"]: row["error"] for row in rows},
+                         {"full": "TimeoutError", "react": "ReferenceRunFailed", "single_call": "ReferenceRunFailed"})
+        self.assertEqual(self.baseline_calls, [])
+
+    def test_names_go_to_the_private_file_and_never_to_the_saved_rows(self):
+        self.run_all(limit=1)
+        saved = (self.root / "rows.jsonl").read_text()
+        self.assertNotIn('"D"', saved)
+        private = (self.root / "artifacts" / "private" / "plans.jsonl").read_text()
+        self.assertIn('"name": "D"', private)
+
+    def test_only_and_limit_select_scenarios(self):
+        self.run_all(only="two")
+        self.assertEqual(set(self.full_calls), {"two"})
+
+
 if __name__ == "__main__":
     unittest.main()
