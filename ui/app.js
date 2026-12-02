@@ -6,7 +6,14 @@ let currentCatalog = null;
 let map = null;
 let mapLayer = null;
 let running = false;
-const icons = () => { if (window.lucide) window.lucide.createIcons(); };
+let activeRequest = null;
+let activityDirty = false, jsonDirty = false, catalogDirty = false;
+let leafletPromise = null;
+const fallbackIcons = {'arrow-up':'?',x:'?',plus:'+',moon:'?','moon-star':'?',download:'?',map:'?',footprints:'?',check:'?',info:'i','external-link':'?','calendar-clock':'?',sun:'?','cloud-rain':'?','bus-front':'?',bus:'?','train-front':'?'};
+const icons = () => {
+  if (window.lucide) window.lucide.createIcons();
+  else document.querySelectorAll('i[data-lucide]').forEach(node => { node.textContent = fallbackIcons[node.dataset.lucide] || '?'; node.setAttribute('aria-hidden', 'true'); });
+};
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[character]));
 const icon = (name) => `<i data-lucide="${name}"></i>`;
 const modeIcons = {walk:'footprints', bus:'bus-front', orbit:'bus', light_rail:'train-front', transit:'bus-front'};
@@ -82,6 +89,7 @@ function showSide(name) {
   document.querySelectorAll('[data-side]').forEach(button => button.setAttribute('aria-selected', String(button.dataset.side === name)));
   byId('side-route').hidden = name !== 'route';
   byId('side-map').hidden = name !== 'map';
+  if (name === 'map' && currentResult && !currentResult.restricted_content) ensureMap().catch(error => { byId('map').textContent = error.message; });
   if (name === 'map' && map) setTimeout(() => map.invalidateSize(), 30);
 }
 document.querySelectorAll('[data-side]').forEach(button => button.addEventListener('click', () => showSide(button.dataset.side)));
@@ -138,9 +146,11 @@ async function readRunResponse(response) {
   const decoder = new TextDecoder();
   let buffer = '';
   let result = null;
+  try {
   while (true) {
     const chunk = await reader.read();
     buffer += decoder.decode(chunk.value, {stream: !chunk.done});
+    if (chunk.done && buffer.trim() && !buffer.endsWith('\n')) buffer += '\n';
     const lines = buffer.split('\n');
     buffer = lines.pop();
     for (const line of lines) {
@@ -152,12 +162,17 @@ async function readRunResponse(response) {
     }
     if (chunk.done) break;
   }
+  } finally {
+    try { await reader.cancel(); } catch {}
+    reader.releaseLock();
+  }
   if (!result) throw new Error('The connection ended before the planner returned a result.');
   return result;
 }
 
 function renderCatalog(data) {
   currentCatalog = data;
+  catalogDirty = false;
   byId('catalog-title').textContent = `Places in ${data.area?.name || 'the search area'}`;
   const time = data.retrieved_at ? new Date(data.retrieved_at).toLocaleString() : 'Undated fixtures';
   byId('catalog-meta').textContent = `${data.source} / ${data.returned_count ?? data.venues.length} returned${data.matching_count != null ? ' of ' + data.matching_count + ' matches' : ''}${data.truncated ? ' / result limit reached' : ''}. ${time}. ${data.coverage_note || ''}`;
@@ -167,23 +182,34 @@ function renderCatalog(data) {
   byId('catalog-output').innerHTML = `<table class="catalog-table"><thead><tr><th>Venue / category</th><th>Address / price guidance</th><th>Listed hours</th><th>Evidence</th></tr></thead><tbody>${venues.map(venue => `<tr><td><strong>${escapeHtml(venue.name)}</strong><small>${escapeHtml(venue.category)} / ${escapeHtml(venue.cuisine || 'Cuisine not listed')}</small></td><td>${escapeHtml(venue.address || 'Address not listed')}<small>${escapeHtml(guidance(venue))}</small></td><td>${escapeHtml(venue.opening_hours || 'Not listed')}</td><td>${/^https:\/\//.test(venue.source_url || '') ? `<a href="${escapeHtml(venue.source_url)}" target="_blank" rel="noopener noreferrer">Map source</a>` : ''} ${/^https:\/\//.test(venue.website || '') ? `<a href="${escapeHtml(venue.website)}" target="_blank" rel="noopener noreferrer">Website</a>` : ''}<small>${escapeHtml(venue.business_status || 'Not independently verified')}</small></td></tr>`).join('')}</tbody></table>`;
   byId('download').disabled = restrictedCatalog(data);
 }
-byId('catalog-filter').addEventListener('input', () => { if(currentCatalog) renderCatalog(currentCatalog); });
+let filterTimer;
+byId('catalog-filter').addEventListener('input', () => { clearTimeout(filterTimer); filterTimer = setTimeout(() => { if(currentCatalog) renderCatalog(currentCatalog); }, 150); });
+byId('cancel-run').addEventListener('click', () => activeRequest?.abort());
 byId('browse-button').addEventListener('click', async () => {
   if(running) return;
   running = true;
   byId('browse-button').disabled = true; byId('run-button').disabled = true;
   byId('error-banner').hidden = true;
   byId('browse-button').querySelector('span').textContent = 'Searching...';
+  const controller = new AbortController();
+  activeRequest = controller;
+  const timeout = setTimeout(() => controller.abort(new DOMException('Search timed out. Narrow the search and retry.', 'TimeoutError')), 95000);
+  byId('loading').hidden = false;
+  byId('stage-title').textContent = 'Searching venue listings';
+  byId('elapsed').textContent = '';
   try {
-    const response = await fetch('/api/venues', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(formPayload())});
+    const response = await fetch('/api/venues', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(formPayload()),signal:controller.signal});
     const data = await response.json();
     if(!response.ok) throw new Error(data.error || 'Venue search failed.');
     renderCatalog(data); showView('venues');
-  } catch(error) { byId('error-banner').textContent = error.message; byId('error-banner').hidden = false; }
-  finally { running = false; byId('browse-button').disabled = false; byId('run-button').disabled = false; byId('browse-button').querySelector('span').textContent = 'Browse places'; }
+  } catch(error) { byId('error-banner').textContent = error.name === 'AbortError' ? 'Search cancelled.' : error.message; byId('error-banner').hidden = false; }
+  finally { clearTimeout(timeout); activeRequest = null; byId('loading').hidden = true; running = false; byId('browse-button').disabled = false; byId('run-button').disabled = false; byId('browse-button').querySelector('span').textContent = 'Browse places'; }
 });
 
 function showView(name) {
+  if (name === 'activity' && activityDirty) renderActivity();
+  if (name === 'json' && jsonDirty) renderJson();
+  if (name === 'venues' && catalogDirty && currentCatalog) { renderCatalog(currentCatalog); catalogDirty = false; }
   document.querySelectorAll('.view').forEach((view) => { view.hidden = view.id !== `view-${name}`; });
   document.querySelectorAll('[data-view]').forEach((button) => button.setAttribute('aria-selected', String(button.dataset.view === name)));
   byId('summary').hidden = name === 'venues' || !currentResult;
@@ -192,11 +218,43 @@ function showView(name) {
 }
 document.querySelectorAll('[data-view]').forEach((button) => button.addEventListener('click', () => showView(button.dataset.view)));
 
-function initMap() {
-  if (!window.L) { byId('map').textContent = 'Map unavailable'; return; }
-  map = L.map('map', {scrollWheelZoom: false}).setView([33.4255, -111.9400], 15);
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 19, attribution: '&copy; OpenStreetMap contributors'}).addTo(map);
-  mapLayer = L.layerGroup().addTo(map);
+async function ensureMap() {
+  if (!window.L) {
+    if (!leafletPromise) leafletPromise = new Promise((resolve, reject) => {
+      const css = document.createElement('link');
+      css.rel = 'stylesheet'; css.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'; document.head.append(css);
+      const script = document.createElement('script'); script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+      script.onload = resolve;
+      script.onerror = () => { script.remove(); css.remove(); leafletPromise = null; reject(new Error('Map unavailable. Try opening the Map tab again.')); };
+      document.head.append(script);
+    });
+    await leafletPromise;
+  }
+  if (!currentResult || currentResult.restricted_content) return;
+  if (!map) {
+    byId('map').textContent = '';
+    map = L.map('map', {scrollWheelZoom: false}).setView([33.4255, -111.9400], 15);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 19, attribution: '&copy; OpenStreetMap contributors'}).addTo(map);
+    mapLayer = L.layerGroup().addTo(map);
+  }
+  updateMap();
+  setTimeout(() => map.invalidateSize(), 30);
+}
+
+function renderActivity() {
+  const result = currentResult;
+  byId('activity-output').className = '';
+  byId('activity-output').innerHTML = (result?.trace || []).map((event, index) => `<details class="activity-event" data-event="${index}"><summary><span class="event-index">${String(index + 1).padStart(2, '0')}</span><strong>${escapeHtml(event.node)}</strong><span class="event-description">${escapeHtml(eventDescription(event))}</span></summary><pre></pre></details>`).join('');
+  byId('activity-output').querySelectorAll('details').forEach(detail => detail.addEventListener('toggle', () => {
+    if (detail.open && !detail.dataset.loaded) { detail.querySelector('pre').textContent = JSON.stringify(result.trace[Number(detail.dataset.event)].observation, null, 2); detail.dataset.loaded = 'true'; }
+  }));
+  activityDirty = false;
+}
+
+function renderJson() {
+  const result = currentResult;
+  byId('json-output').textContent = JSON.stringify(result?.restricted_content ? {status:result.status,metrics:result.metrics,checks:result.report?.checks,note:'Raw Google Maps content is excluded from JSON export.'} : result, null, 2);
+  jsonDirty = false;
 }
 
 function eventDescription(event) {
@@ -257,21 +315,25 @@ function renderResult(result) {
     byId('caveats').textContent = `Tentative plan. Not verified: ${notes.length ? notes.join(' ') : 'the exact meal bill.'} Tax, tip, selected dishes and availability may change the total.`;
   }
   document.querySelector('.source-note span').textContent = live ? 'Live provider listings; website facts may be incomplete' : 'Bundled annotated venue snapshot';
-  if(result.candidates) renderCatalog({venues:result.candidates,provider:result.restricted_content ? 'google' : undefined,source:live ? result.candidates[0]?.source || 'Live provider' : 'Fixture catalog',area:result.scenario?.constraints?.area,returned_count:result.candidates.length,coverage_note:live ? 'Bounded discovery results; not exhaustive.' : 'Archived annotations, not verified live data.'});
+  if(result.candidates) { currentCatalog = {venues:result.candidates,provider:result.restricted_content ? 'google' : undefined,source:live ? result.candidates[0]?.source || 'Live provider' : 'Fixture catalog',area:result.scenario?.constraints?.area,returned_count:result.candidates.length,coverage_note:live ? 'Bounded discovery results; not exhaustive.' : 'Archived annotations, not verified live data.'}; catalogDirty = true; }
   const conditions = result.weather || {};
   const feelsF = conditions.temp_c == null ? null : Math.round(conditions.temp_c * 9 / 5 + 32);
   const weatherIcon = conditions.condition === 'rain' ? 'cloud-rain' : 'sun';
   byId('weather').innerHTML = `${icon(weatherIcon)}<span>${conditions.temp_c ?? '?'} C${feelsF === null ? '' : ` / ${feelsF} F`} / ${escapeHtml(conditions.condition || 'Unknown')}<br><small>${escapeHtml(conditions.source || 'Weather unavailable')}${conditions.note ? ' - ' + escapeHtml(conditions.note) : ''}</small></span>`;
   byId('event-count').textContent = (result.trace || []).length;
-  byId('activity-output').className = '';
-  byId('activity-output').innerHTML = (result.trace || []).map((event, index) => `<details class="activity-event"><summary><span class="event-index">${String(index + 1).padStart(2, '0')}</span><strong>${escapeHtml(event.node[0].toUpperCase() + event.node.slice(1))}</strong><span class="event-description">${escapeHtml(eventDescription(event))}</span></summary><pre>${escapeHtml(JSON.stringify(event.observation, null, 2))}</pre></details>`).join('');
-  byId('json-output').textContent = JSON.stringify(result.restricted_content ? {status:result.status,metrics:result.metrics,checks:result.report?.checks,note:'Raw Google Maps content is excluded from JSON export.'} : result, null, 2);
+  activityDirty = true; jsonDirty = true;
   byId('download').disabled = result.restricted_content === true;
   byId('map').hidden = result.restricted_content === true;
   byId('google-locations').hidden = result.restricted_content !== true;
   renderRoutePanel(result); renderGoogleMap(result); showSide('route');
   if(result.restricted_content) byId('google-locations').innerHTML = googleAttribution + stops.map(stop => {const venue=facts[stop.venue_id];return venue ? `<div class="google-location"><strong>${escapeHtml(venue.name)}</strong><p>${escapeHtml(venue.address)}</p><a href="${escapeHtml(venue.source_url)}" target="_blank" rel="noopener noreferrer">Open in Google Maps ${icon('external-link')}</a></div>` : '';}).join('');
-  if (map && mapLayer && !result.restricted_content) {
+  if (map) updateMap();
+  icons();
+}
+
+function updateMap() {
+  const result = currentResult, facts = result?.facts || {}, stops = result?.plan?.stops || [];
+  if (map && mapLayer && result && !result.restricted_content) {
     mapLayer.clearLayers();
     const coordinates = [];
     stops.forEach((stop, index) => {
@@ -284,7 +346,6 @@ function renderResult(result) {
     if (coordinates.length > 1) { L.polyline(coordinates, {color:'#b65b3d',weight:3,dashArray:'5,7'}).addTo(mapLayer); map.fitBounds(coordinates, {padding:[50,50],maxZoom:16}); }
     else if (coordinates.length) map.setView(coordinates[0], 15);
   }
-  icons();
 }
 
 byId('plan-form').addEventListener('submit', async (event) => {
@@ -302,7 +363,8 @@ byId('plan-form').addEventListener('submit', async (event) => {
   byId('run-button').querySelector('span').textContent = 'Planning...';
   const started = Date.now();
   const controller = new AbortController();
-  const requestTimeout = setTimeout(() => controller.abort(), 180000);
+  activeRequest = controller;
+  const requestTimeout = setTimeout(() => controller.abort(new DOMException('Planning exceeded three minutes. Try fewer stops.', 'TimeoutError')), 180000);
   byId('elapsed').textContent = '0 seconds elapsed';
   const timer = setInterval(() => { byId('elapsed').textContent = `${Math.floor((Date.now() - started) / 1000)} seconds elapsed`; }, 1000);
   try {
@@ -317,11 +379,12 @@ byId('plan-form').addEventListener('submit', async (event) => {
       byId('error-banner').textContent = `${error.message} ${error.mismatches.map((item) => item.message).join(' ')}`;
       byId('run-status').textContent = 'Check your request';
     } else {
-      byId('error-banner').textContent = error.name === 'AbortError' ? 'No completed response within three minutes. Try a narrower search or fewer stops.' : error.message;
+      byId('error-banner').textContent = error.name === 'AbortError' ? 'Planning cancelled.' : error.message;
       byId('run-status').textContent = 'Run failed';
     }
     byId('error-banner').hidden = false;
   } finally {
+    activeRequest = null;
     clearInterval(timer);
     clearTimeout(requestTimeout);
     byId('loading').hidden = true;
@@ -340,9 +403,9 @@ byId('download').addEventListener('click', () => {
 });
 
 async function boot() {
-  renderStopInputs(); initMap(); icons();
+  renderStopInputs(); icons();
   try {
-    const config = await (await fetch('/api/config')).json();
+    const config = await (await fetch('/api/config', {signal: AbortSignal.timeout(5000)})).json();
     byId('model-name').textContent = config.model.includes('haiku') ? `Haiku 4.5 / ${config.region}` : `${config.provider} / ${config.region}`;
     byId('venue-provider').value = config.discovery_provider === 'Google Maps' ? 'google' : 'geoapify';
     mapsEmbedKey = config.maps_embed_key || '';

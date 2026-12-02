@@ -5,6 +5,9 @@ import os
 import pathlib
 import sys
 import threading
+import queue
+import socket
+import logging
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
@@ -16,14 +19,16 @@ from datetime import date, datetime
 ROOT = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "src"))
 load_dotenv(ROOT / ".env")
-from multi_agent import MultiAgentRunner, merge_discoveries
+from multi_agent import MultiAgentRunner, merge_discoveries, safe_detail
 from explain import request_mismatches
 from discovery import AREAS, DiscoveryError, discover_venues, requested_cuisine
 from tools import search_venues
 from google_maps import PHOENIX, google_discovery
 from result_cache import ResultCache
+from runtime import RunControl, RunCancelled
 
 RUN_LOCK = threading.Lock()
+BROWSE_SLOTS = threading.BoundedSemaphore(2)
 RESULT_CACHE = ResultCache(int(os.getenv("RESULT_CACHE_TTL_S", "900")))
 
 
@@ -46,18 +51,32 @@ class UIRequest(BaseModel):
     cuisine: Literal["", "indian", "italian", "mexican", "chinese", "thai", "japanese", "mediterranean", "american"] = ""
     venue_provider: Literal["geoapify", "google"] = "geoapify"
     outing_date: date = Field(default_factory=lambda: datetime.now(PHOENIX).date())
+    fresh: bool = False
+    confirm_mismatch: bool = False
 
 
-def run_request(payload, on_progress=None):
-    request = UIRequest.model_validate(payload)
-    values = request.model_dump(mode="json")
-    key = ResultCache.key({**values, "text": request.request}, f"{os.getenv('LLM_PROVIDER', '')}/{os.getenv('LLM_MODEL', '')}")
+def cache_options(request):
+    values = request.model_dump(mode="json", exclude={"fresh", "confirm_mismatch"})
+    key = ResultCache.key(values, f"{os.getenv('LLM_PROVIDER', '')}/{os.getenv('LLM_MODEL', '')}")
     cacheable = request.data_mode == "live" and not request.mock and not ResultCache.outing_is_soon(
         request.outing_date, request.target_hour, datetime.now(PHOENIX))
-    if cacheable and not payload.get("fresh"):
-        saved = RESULT_CACHE.get(key)
-        if saved:
-            return saved
+    return key, cacheable
+
+
+def cached_result(request):
+    key, cacheable = cache_options(request)
+    return RESULT_CACHE.get(key) if cacheable and not request.fresh else None
+
+
+def run_request(payload, on_progress=None, cancel_event=None):
+    if cancel_event is not None and cancel_event.is_set():
+        raise RunCancelled("Planning cancelled")
+    request = UIRequest.model_validate(payload)
+    values = request.model_dump(mode="json", exclude={"fresh", "confirm_mismatch"})
+    key, cacheable = cache_options(request)
+    saved = cached_result(request)
+    if saved:
+        return saved
     data_mode = values.pop("data_mode")
     area = AREAS[values.pop("search_area")]
     text = values.pop("request")
@@ -66,9 +85,7 @@ def run_request(payload, on_progress=None):
     constraints["cuisine"] = requested_cuisine(text, request.cuisine)
     scenario = {"name": "browser_run", "request": text, "constraints": constraints}
     runner = MultiAgentRunner(mock=request.mock, max_attempts=request.max_attempts, live_discovery=data_mode == "live")
-    result = runner.run(scenario, on_progress=on_progress)
-    if result.get("failure_reason") == "time_budget_exhausted":
-        raise TimeoutError(result["failure_detail"])
+    result = runner.run(scenario, on_progress=on_progress, cancel_event=cancel_event)
     result["display_source"] = "New run"
     if cacheable:
         RESULT_CACHE.put(key, result)
@@ -107,7 +124,7 @@ class UIHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", content_type + "; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", "no-store" if content_type == "application/json" else "no-cache")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.end_headers()
@@ -164,7 +181,8 @@ class UIHandler(BaseHTTPRequestHandler):
                 self.reply(413, {"error": "Request size is invalid."})
                 return
             payload = json.loads(self.rfile.read(length))
-            UIRequest.model_validate(payload)
+            validated = UIRequest.model_validate(payload)
+            payload = validated.model_dump(mode="json")
         except (ValueError, ValidationError):
             self.reply(400, {"error": "Check the requested stops, budget, time and party size."})
             return
@@ -174,49 +192,98 @@ class UIHandler(BaseHTTPRequestHandler):
                 self.reply(422, {"error": "Your request text and the form disagree. Fix them, or press the button again to plan with the form values.",
                                  "mismatches": problems})
                 return
-        if not RUN_LOCK.acquire(blocking=False):
-            self.reply(409, {"error": "Another run is in progress. Try again after it finishes."})
+        if self.path == "/api/run":
+            saved = cached_result(validated)
+            if saved:
+                self.reply(200, saved)
+                return
+        gate = RUN_LOCK if self.path == "/api/run" else BROWSE_SLOTS
+        if not gate.acquire(blocking=False):
+            self.reply(409, {"error": "Planning or search capacity is busy. Try again shortly."})
             return
         if self.path == "/api/run" and "application/x-ndjson" in self.headers.get("Accept", ""):
             self.stream_run(payload)
             return
         try:
-            self.reply(200, browse_request(payload) if self.path == "/api/venues" else run_request(payload))
+            if self.path == "/api/venues":
+                import time
+                control = RunControl(time.monotonic() + 90)
+                result = control.call(browse_request, payload)
+            else:
+                result = run_request(payload)
+            self.reply(200, result)
         except DiscoveryError as error:
             self.reply(503, {"error": str(error)})
+        except TimeoutError:
+            self.reply(504, {"error": "The request exceeded its time budget. Narrow the search."})
         except ValueError:
             self.reply(400, {"error": "Choose Fixture catalog for Mock planning, or browse live places without LLM calls."})
-        except Exception:
+        except Exception as error:
+            logging.error("Planner request failed: %s: %s", type(error).__name__, safe_detail(error))
             self.reply(502, {"error": "The planner could not finish. Check provider access or try mock mode."})
         finally:
-            RUN_LOCK.release()
+            gate.release()
 
     def stream_run(self, payload):
-        self.send_response(200)
-        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.end_headers()
+        cancelled = threading.Event()
+        events = queue.Queue(maxsize=64)
 
-        def emit(event):
-            self.wfile.write((json.dumps(event, allow_nan=False) + "\n").encode("utf-8"))
-            self.wfile.flush()
+        def publish(event):
+            while not cancelled.is_set():
+                try:
+                    events.put(event, timeout=.1)
+                    return
+                except queue.Full:
+                    continue
+            raise RunCancelled("Client disconnected")
 
+        def work():
+            try:
+                publish({"type": "progress", "node": "Starting", "detail": "Request accepted"})
+                result = run_request(payload, on_progress=publish, cancel_event=cancelled)
+                publish({"type": "result", "result": result})
+            except RunCancelled:
+                pass
+            except DiscoveryError as error:
+                if not cancelled.is_set():
+                    publish({"type": "error", "error": str(error)})
+            except TimeoutError:
+                if not cancelled.is_set():
+                    publish({"type": "error", "error": "Planning exceeded its time budget. Narrow the search or use fewer stops."})
+            except Exception as error:
+                logging.error("Streamed planner failed: %s: %s", type(error).__name__, safe_detail(error))
+                if not cancelled.is_set():
+                    publish({"type": "error", "error": "Planning could not finish. Check provider access and venue evidence."})
+            finally:
+                RUN_LOCK.release()
+
+        started = False
         try:
-            emit({"type": "progress", "node": "Starting", "detail": "Request accepted"})
-            result = run_request(payload, on_progress=emit)
-            emit({"type": "result", "result": result})
-        except (BrokenPipeError, ConnectionResetError):
+            self.connection.settimeout(5)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.end_headers()
+            threading.Thread(target=work, daemon=True, name="curator-stream").start()
+            started = True
+            while True:
+                try:
+                    event = events.get(timeout=1)
+                except queue.Empty:
+                    event = {"type": "heartbeat"}
+                self.wfile.write((json.dumps(event, allow_nan=False) + "\n").encode("utf-8"))
+                self.wfile.flush()
+                if event["type"] in {"result", "error"}:
+                    break
+        except (OSError, RunCancelled):
             pass
-        except DiscoveryError as error:
-            emit({"type": "error", "error": str(error)})
-        except TimeoutError:
-            emit({"type": "error", "error": "Planning exceeded its time budget. Narrow the search or use fewer stops."})
-        except Exception:
-            emit({"type": "error", "error": "Planning could not finish. Check provider access and available venue evidence."})
         finally:
+            cancelled.set()
             self.close_connection = True
-            RUN_LOCK.release()
+            if not started:
+                RUN_LOCK.release()
 
 
 def main():

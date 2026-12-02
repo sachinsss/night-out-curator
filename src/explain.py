@@ -33,7 +33,7 @@ def request_mismatches(text, constraints):
     for label, (pattern, satisfied_by, wording) in MENTIONS.items():
         if re.search(pattern, lowered) and not stops & satisfied_by:
             found.append({"field": "stop_types", "message": f"Your request mentions {label}, but no stop for {wording} is selected."})
-    if re.search(OTHER_STOP_WORDS, lowered) and len(stops) < 2:
+    if re.search(OTHER_STOP_WORDS, lowered) and len(constraints.get("stop_types") or []) < 2:
         found.append({"field": "stop_types", "message": "Your request asks for a spot afterwards, but only one stop is selected."})
 
     if re.search(r"\bvegan\b", lowered) and not re.search(r"\b(no|not|non)[- ]vegan\b", lowered) and not constraints.get("vegan_required"):
@@ -76,8 +76,8 @@ CHECK_REASONS = {
     "budget": "the total could not be confirmed within your budget",
     "dietary": "vegan options could not be confirmed at every stop",
     "hours": "a venue may be closed at the planned arrival time",
-    "travel": "the stops are farther apart than your walking or transit limits allow",
-    "cuisine": "the dinner venue does not match the requested cuisine",
+    "travel": "travel could not be confirmed within your walking or transit limits",
+    "cuisine": "the dinner cuisine could not be confirmed as requested",
 }
 
 IMPOSSIBLE = {
@@ -104,12 +104,27 @@ def explain_result(result):
         return {"kind": "tentative", "headline": "A tentative plan: some details could not be verified.",
                 "reasons": [item["note"] for item in result.get("uncertain", [])],
                 "next_steps": ["Confirm the flagged items with the venues before you go."]}
+    plan = result.get("plan") or {}
+    if plan.get("error") and not plan.get("repaired") and result.get("failure_reason") != "time_budget_exhausted":
+        error = plan["error"]
+        detail = plan.get("detail")
+        return {"kind": "unresolved", "headline": "The planning model could not return an itinerary.",
+                "reasons": [f"Model request failed ({error})." + (f" {detail}" if detail else "")],
+                "next_steps": ["Check the selected model's access, credentials and quota, then try again. Your outing limits were not assessed."]}
     reason = result.get("failure_reason")
     if reason in IMPOSSIBLE:
         headline, steps = IMPOSSIBLE[reason]
         detail = result.get("failure_detail")
         return {"kind": "impossible", "headline": headline, "reasons": [detail] if detail else [], "next_steps": steps}
     checks = (result.get("report") or {}).get("checks", {})
+    if "plan" in result and (not plan.get("stops") or checks.get("structure") is False):
+        count = len(plan.get("stops", []))
+        expected = len(((result.get("scenario") or {}).get("constraints") or {}).get("stop_types", []))
+        detail = (f"The planner returned {count} stops for {expected} requested stops." if expected and count != expected else
+                  "The planner did not return a complete set of different venues matching the selected stop types.")
+        return {"kind": "unresolved", "headline": "No complete itinerary could be formed.",
+                "reasons": [detail + " Budget, diet, hours, travel and cuisine could not all be assessed."],
+                "next_steps": ["Check the Places and Activity tabs for missing stop categories or venue evidence, then try again."]}
     failed = [CHECK_REASONS.get(name, name) for name, passed in checks.items() if not passed]
     return {"kind": "unresolved", "headline": "No plan passed every check.",
             "reasons": [f"Not met: {item}." for item in failed] or ["The planner did not return a complete plan."],
