@@ -15,7 +15,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import Future
-from runtime import RunControl, RunCancelled, MODEL_WORKERS, EVIDENCE_WORKERS, WEATHER_WORKERS, active_control, network_timeout, check_active, read_response
+from runtime import RunControl, RunCancelled, MODEL_WORKERS, model_loop, EVIDENCE_WORKERS, WEATHER_WORKERS, active_control, network_timeout, check_active, read_response
 from html.parser import HTMLParser
 from typing import TypedDict
 
@@ -560,7 +560,12 @@ class MultiAgentRunner:
                         if not task.done():
                             task.cancel()
                             await asyncio.gather(task, return_exceptions=True)
-                return asyncio.run(request())
+                future = asyncio.run_coroutine_threadsafe(request(), model_loop())
+                try:
+                    return future.result()
+                except BaseException:
+                    future.cancel()
+                    raise
             return structured.invoke(messages)
         try:
             return self.control.wait(MODEL_WORKERS.submit(invoke))

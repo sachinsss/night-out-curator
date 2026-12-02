@@ -1,4 +1,5 @@
 """Bounded blocking I/O with a shared deadline and cooperative cancellation."""
+import asyncio
 import contextvars
 import threading
 import time
@@ -39,6 +40,24 @@ class BoundedExecutor:
             raise
         future.add_done_callback(lambda _: self.slots.release())
         return future
+
+
+_model_loop = None
+_model_loop_lock = threading.Lock()
+
+
+def model_loop():
+    """One long-lived event loop for every async model call.
+
+    Async SDK clients (Gemini's) keep connections bound to the loop they first ran on. Creating a fresh loop per
+    call with asyncio.run() closes it afterwards, so the next call fails with "Event loop is closed"."""
+    global _model_loop
+    with _model_loop_lock:
+        if _model_loop is None or _model_loop.is_closed():
+            loop = asyncio.new_event_loop()
+            threading.Thread(target=loop.run_forever, name='curator-model-loop', daemon=True).start()
+            _model_loop = loop
+        return _model_loop
 
 
 IO_WORKERS = BoundedExecutor(8, 8)

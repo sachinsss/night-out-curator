@@ -1124,3 +1124,28 @@ class FailureVisibilityTests(unittest.TestCase):
         diagnostics = MultiAgentRunner.diagnostics({"trace": [{"node": "enrichment", "observation": [
             {"venue_id": "a", "category": "bar", "error": "TimeoutError", "reason": "TimeoutError", "detail": None}]}]})
         self.assertIsNone(diagnostics["enrichment"]["shortlist_error"])
+
+
+class ModelLoopTests(unittest.TestCase):
+    """Async SDK clients stay bound to the loop of their first call; every call must reuse one loop."""
+
+    def test_sequential_async_calls_share_one_event_loop(self):
+        import asyncio
+
+        class LoopBoundClient:
+            def __init__(self):
+                self.loop = None
+
+            async def ainvoke(self, messages):
+                running = asyncio.get_running_loop()
+                if self.loop is None:
+                    self.loop = running
+                elif self.loop is not running or self.loop.is_closed():
+                    raise RuntimeError("Event loop is closed")
+                await asyncio.sleep(0)
+                return {"ok": True}
+
+        runner = MultiAgentRunner(mock=True)
+        client = LoopBoundClient()
+        for _ in range(3):
+            self.assertEqual(runner.invoke_bounded(client, []), {"ok": True})
