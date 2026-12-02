@@ -69,6 +69,27 @@ def _price_ceiling(venue):
     return (venue.get("price_range_pp") or {}).get("high")
 
 
+MIN_MENU_PRICES = 3
+MENU_BASIS = {"restaurant": ("entree_prices", 1, "entrée"), "dessert": ("dessert_prices", 1, "dessert"),
+              "bar": ("drink_prices", 2, "drink"), "cafe": ("drink_prices", 2, "drink")}
+
+
+def estimate_price(venue):
+    """A labelled per-person estimate from menu prices printed on the venue's page, or None.
+
+    One entrée at a restaurant, one dessert at a dessert shop, two drinks at a bar or cafe, each at the median
+    listed price. It is an estimate for the person to weigh, never a verified price, and it excludes tax and tip."""
+    key, count, label = MENU_BASIS.get(venue.get("category"), (None, 0, ""))
+    prices = sorted(float(price) for price in (venue.get(key) or []) if isinstance(price, (int, float)) and price > 0) if key else []
+    if len(prices) < MIN_MENU_PRICES:
+        return None
+    middle = len(prices) // 2
+    median = prices[middle] if len(prices) % 2 else (prices[middle - 1] + prices[middle]) / 2
+    basis = (f"{count} x the median of {len(prices)} {label} prices on the venue's page (${prices[0]:g}-${prices[-1]:g})"
+             if count > 1 else f"the median of {len(prices)} {label} prices on the venue's page (${prices[0]:g}-${prices[-1]:g})")
+    return {"amount": round(median * count, 2), "basis": basis}
+
+
 def price_fit(venue, share):
     """Does this venue's price evidence fit a per-stop share of the budget? True/False, or None when unknown."""
     ceiling = _price_ceiling(venue)
@@ -77,7 +98,15 @@ def price_fit(venue, share):
 
 def uncertainty_cost(uncertain):
     """How much unverified evidence a tentative plan carries; a vegan diet is a hard constraint, so it weighs most."""
-    return sum(4 if item.get("claim") == "vegan" else 1 for item in uncertain)
+    def weight(item):
+        if item.get("claim") == "vegan":
+            return 4
+        if item.get("claim") == "price" and item.get("estimate") is not None:
+            return 0.5  # a menu-based estimate is weaker than nothing is verified, but better than no price at all
+        if item.get("claim") == "budget" and item.get("estimated"):
+            return 3    # the menu-based estimate says the plan probably costs too much
+        return 1
+    return sum(weight(item) for item in uncertain)
 
 
 def plan_rank(status, uncertain_count):
@@ -141,6 +170,7 @@ def tentative_assessment(plan, constraints, facts, report):
     if not venues or not all(venues):
         return {"blocker": "incomplete_plan"}
     uncertain = []
+    result_total = None
     for index, venue in enumerate(venues):
         if constraints.get("vegan_required"):
             if venue.get("vegan") is False:
@@ -152,16 +182,36 @@ def tentative_assessment(plan, constraints, facts, report):
     if budget is not None:
         if sum(floor for floor in map(_price_floor, venues) if floor is not None) > budget:
             return {"blocker": "known_prices_exceed_budget"}
+        estimates = {}
         for index, venue in enumerate(venues):
             if venue.get("price_per_person") is None:
-                uncertain.append({"stop": index, "venue_id": venue["id"], "claim": "price",
-                                  "note": "Exact price per person is not verified" +
-                                          (" (listing guidance only)." if _price_ceiling(venue) is not None else " and no price guidance exists.")})
-        ceilings = [_price_ceiling(venue) for venue in venues]
-        if all(ceiling is not None for ceiling in ceilings) and sum(ceilings) > budget:
-            uncertain.append({"stop": None, "venue_id": None, "claim": "budget",
-                              "note": f"Price guidance tops out at ${sum(ceilings):g} per person, which could exceed the ${budget:g} budget."})
-    return {"uncertain": uncertain}
+                estimate = estimate_price(venue)
+                if estimate:
+                    estimates[index] = estimate["amount"]
+                    uncertain.append({"stop": index, "venue_id": venue["id"], "claim": "price", "estimate": estimate["amount"],
+                                      "note": f"Estimated ${estimate['amount']:g} per person from {estimate['basis']}; not a verified price, before tax and tip."})
+                else:
+                    uncertain.append({"stop": index, "venue_id": venue["id"], "claim": "price",
+                                      "note": "Exact price per person is not verified" +
+                                              (" (listing guidance only)." if _price_ceiling(venue) is not None else " and no price guidance exists.")})
+        figures = [venue["price_per_person"] if venue.get("price_per_person") is not None else estimates.get(index)
+                   for index, venue in enumerate(venues)]
+        if all(figure is not None for figure in figures):
+            total = round(sum(figures), 2)
+            if any(index in estimates for index in range(len(venues))):
+                result_total = total
+                if total > budget:
+                    uncertain.append({"stop": None, "venue_id": None, "claim": "budget", "estimated": True,
+                                      "note": f"Menu-price estimates add up to about ${total:g} per person, above the ${budget:g} budget."})
+        else:
+            ceilings = [_price_ceiling(venue) for venue in venues]
+            if all(ceiling is not None for ceiling in ceilings) and sum(ceilings) > budget:
+                uncertain.append({"stop": None, "venue_id": None, "claim": "budget",
+                                  "note": f"Price guidance tops out at ${sum(ceilings):g} per person, which could exceed the ${budget:g} budget."})
+    out = {"uncertain": uncertain}
+    if result_total is not None:
+        out["estimated_total_pp"] = result_total
+    return out
 
 
 def infeasible_reason(constraints, facts):

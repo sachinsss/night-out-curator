@@ -16,6 +16,20 @@ const rides = (leg) => (leg.steps || []).filter(step => step.mode !== 'walk');
 const rideLabel = (step) => `${modeNames[step.mode] || 'Bus'} ${step.line}`;
 let mapsEmbedKey = '', activeHop = 0;
 
+const CLAIM_NAMES = {diet:'Diet', price:'Price', hours:'Hours', travel:'Travel to next stop', budget:'Budget'};
+const CLAIM_STATUS = {evidenced:['Evidenced', 'check'], flagged:['Flagged: please confirm', 'info'], unsupported:['Unsupported', 'x']};
+function renderEvidence(claims, index) {
+  const rows = (claims || []).filter(item => item.stop === index);
+  if (!rows.length) return '';
+  const good = rows.filter(item => item.status === 'evidenced').length;
+  const items = rows.map(item => {
+    const [label, symbol] = CLAIM_STATUS[item.status] || [item.status, 'x'];
+    const link = /^https:\/\//.test(item.url || '') ? ` <a href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">Source ${icon('external-link')}</a>` : '';
+    return `<li class="claim ${escapeHtml(item.status)}"><span class="claim-tag">${icon(symbol)}${escapeHtml(CLAIM_NAMES[item.claim] || item.claim)}: ${escapeHtml(label)}</span><span class="claim-detail">${escapeHtml(item.detail || '')}${link}</span></li>`;
+  }).join('');
+  return `<details class="evidence"><summary>Evidence: ${good} of ${rows.length} claims verified</summary><ul>${items}</ul></details>`;
+}
+
 function renderHop(leg) {
   if (!leg || leg.minutes == null) return `<div class="hop">${icon('footprints')}<span>Route unconfirmed <small>${escapeHtml(leg?.source || 'estimate')}</small></span></div>`;
   if (leg.mode === 'transit' && rides(leg).length) {
@@ -209,10 +223,13 @@ function renderResult(result) {
   byId('run-status').className = `run-status ${valid ? 'success' : ''}`;
   const total = result.report?.details?.total_pp;
   const estimatedRange = result.report?.details?.estimated_range_pp;
+  const estimatedMenu = result.report?.details?.estimated_total_pp;
   byId('summary').hidden = false;
-  byId('summary').innerHTML = [[total == null ? estimatedRange ? `$${estimatedRange.low}-${estimatedRange.high}` : 'Unknown' : `$${Number(total).toLocaleString('en-US', {maximumFractionDigits:2})}`, provisional ? 'Price guidance / person' : 'Estimated / person'], [stops.length, 'Stops'], [result.attempts ?? '-', 'Plan attempts'], [`${Number(metrics.latency_seconds || 0).toFixed(1)}s`, 'Run time'], [metrics.llm_calls || 0, 'LLM calls']].map(([value, label]) => `<div class="stat"><strong>${escapeHtml(value)}</strong><span>${label}</span></div>`).join('');
+  byId('summary').innerHTML = [[total == null ? estimatedMenu != null ? `~$${Number(estimatedMenu).toLocaleString('en-US', {maximumFractionDigits:2})}` : estimatedRange ? `$${estimatedRange.low}-${estimatedRange.high}` : 'Unknown' : `$${Number(total).toLocaleString('en-US', {maximumFractionDigits:2})}`, provisional ? (total == null && estimatedMenu != null ? 'Menu-price estimate / person' : 'Price guidance / person') : 'Estimated / person'], [stops.length, 'Stops'], [result.attempts ?? '-', 'Plan attempts'], [`${Number(metrics.latency_seconds || 0).toFixed(1)}s`, 'Run time'], [metrics.llm_calls || 0, 'LLM calls']].map(([value, label]) => `<div class="stat"><strong>${escapeHtml(value)}</strong><span>${label}</span></div>`).join('');
   const labels = {structure:'Stops',budget:'Budget',dietary:'Diet',hours:'Hours',travel:'Travel'};
-  byId('checks').innerHTML = Object.entries(result.report?.checks || {}).map(([key, passed]) => `<span class="check ${passed ? '' : 'fail'}">${icon(passed ? 'check' : 'x')}${labels[key] || escapeHtml(key)}</span>`).join('');
+  byId('checks').innerHTML = Object.entries(result.report?.checks || {}).map(([key, passed]) => `<span class="check ${passed ? '' : 'fail'}">${icon(passed ? 'check' : 'x')}${labels[key] || escapeHtml(key)}</span>`).join('')
+  const cs = result.claim_summary;
+  if (cs && cs.total) byId('checks').innerHTML += `<span class="check ${cs.unsupported ? 'fail' : ''}">${cs.evidenced} evidenced / ${cs.flagged} flagged / ${cs.unsupported} unsupported claims</span>`;
   byId('stops-output').innerHTML = stops.length ? stops.map((stop, index) => {
     const venue = facts[stop.venue_id] || {};
     const kind = result.scenario?.constraints?.stop_types?.[index] || (index ? 'after' : 'dinner');
@@ -221,7 +238,7 @@ function renderResult(result) {
     const arrival = result.report?.details?.arrival_hours?.[index];
     const arrive = arrival == null ? '' : `Arrive about ${formatHour(arrival)}`;
     const url = /^https:\/\//.test(venue.website || '') ? venue.website : null;
-    const card = `<article class="stop-card"><span class="stop-badge">${index + 1}</span><div class="stop-label">${escapeHtml(valid || provisional ? stopKinds[kind] || kind : 'Last candidate')}</div><h3>${escapeHtml(venue.name || stop.venue_id)}</h3><div class="venue-meta"><strong>${escapeHtml(price)}</strong><span>${escapeHtml(venue.cuisine || '')}</span></div><div class="venue-meta"><span>${escapeHtml(arrive ? arrive + ' · ' + close : close)}</span><span>${venue.vegan === true ? 'Vegan options' : venue.vegan === false ? 'Not vegan verified' : 'Diet unconfirmed'}</span></div><div class="venue-footer"><span>${venue.provider === 'google' ? googleAttribution : live ? 'Provider listing / page extraction' : 'Annotated fixture evidence'}</span>${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">Website ${icon('external-link')}</a>` : ''}</div></article>`;
+    const card = `<article class="stop-card"><span class="stop-badge">${index + 1}</span><div class="stop-label">${escapeHtml(valid || provisional ? stopKinds[kind] || kind : 'Last candidate')}</div><h3>${escapeHtml(venue.name || stop.venue_id)}</h3><div class="venue-meta"><strong>${escapeHtml(price)}</strong><span>${escapeHtml(venue.cuisine || '')}</span></div><div class="venue-meta"><span>${escapeHtml(arrive ? arrive + ' · ' + close : close)}</span><span>${venue.vegan === true ? 'Vegan options' : venue.vegan === false ? 'Not vegan verified' : 'Diet unconfirmed'}</span></div><div class="venue-footer"><span>${venue.provider === 'google' ? googleAttribution : live ? 'Provider listing / page extraction' : 'Annotated fixture evidence'}</span>${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">Website ${icon('external-link')}</a>` : ''}</div>${renderEvidence(result.claims, index)}</article>`;
     const leg = result.plan.legs?.[index];
     const hop = index < stops.length - 1 ? renderHop(leg) : '';
     return card + hop;

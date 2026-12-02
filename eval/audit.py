@@ -58,3 +58,61 @@ def audit_summary(audit):
         counts[item["status"]] += 1
     total = sum(counts.values())
     return {**counts, "total": total, "evidenced_or_flagged": (counts["evidenced"] + counts["flagged"]) / total if total else None}
+
+
+def _clock(hour):
+    hour = hour % 24
+    whole = int(hour)
+    minutes = round((hour - whole) * 60)
+    if minutes == 60:
+        whole, minutes = (whole + 1) % 24, 0
+    return f"{whole % 12 or 12}:{minutes:02d} {'PM' if whole >= 12 else 'AM'}"
+
+
+def _secure(url):
+    return url if isinstance(url, str) and url.startswith("https://") else None
+
+
+def claim_evidence(plan, constraints, facts, uncertain=()):
+    """The audit with, for each claim, the words the person needs to check it: the quote, price, hours or route
+    behind an evidenced claim, or the note explaining a flagged or unsupported one. Adds 'detail' and 'url'."""
+    audit = claim_audit(plan, constraints, facts, uncertain)
+    notes = {(item.get("venue_id"), {"vegan": "diet"}.get(item.get("claim"), item.get("claim"))): item.get("note")
+             for item in uncertain or ()}
+    stops = plan.get("stops", [])
+    venues = [facts.get(stop.get("venue_id")) for stop in stops]
+    hours = arrival_hours(plan, constraints, venues) if venues and all(venues) else [None] * len(venues)
+    legs = plan.get("legs", [])
+    rows = []
+    for item in audit:
+        row = {**item, "detail": None, "url": None}
+        venue = facts.get(item["venue_id"]) or {}
+        note = notes.get((item["venue_id"], item["claim"]))
+        evidence_url = _secure((venue.get("evidence") or {}).get("url")) or _secure(venue.get("website"))
+        evidenced = item["status"] == "evidenced"
+        if item["claim"] == "diet":
+            row["detail"] = (f"Page says: \"{venue.get('vegan_quote')}\"" if evidenced and venue.get("vegan_quote")
+                             else "The page lists vegan options." if evidenced
+                             else note or "No evidence of vegan options.")
+            row["url"] = evidence_url if evidenced else None
+        elif item["claim"] == "price":
+            guidance = venue.get("price_range_pp")
+            hint = f" Listing guidance: ${guidance.get('low', '?')}-${guidance.get('high', '?')} per person." if guidance else ""
+            row["detail"] = (f"${venue['price_per_person']:g} per person, from the venue's page." if evidenced
+                             else (note or "No price evidence.") + (hint if note and "guidance" not in note else ""))
+            row["url"] = evidence_url if evidenced else None
+        elif item["claim"] == "hours":
+            index = item["stop"]
+            arrival = _clock(hours[index]) if index is not None and hours[index] is not None else None
+            row["detail"] = (f"Listed hours cover your arrival around {arrival}." if evidenced and arrival
+                             else "Listed hours cover your arrival." if evidenced
+                             else "Opening hours could not be confirmed for the planned arrival time.")
+        elif item["claim"] == "travel":
+            index = item["stop"]
+            leg = legs[index] if index is not None and index < len(legs) else {}
+            row["detail"] = (f"{str(leg.get('mode', 'route')).capitalize()}, {round(leg['minutes'])} min, measured by {leg.get('source', 'the routing service')}."
+                             if evidenced and leg.get("minutes") is not None else "This route was not verified by a routing service.")
+        elif item["claim"] == "budget":
+            row["detail"] = next((entry.get("note") for entry in uncertain or () if entry.get("claim") == "budget"), None)
+        rows.append(row)
+    return rows

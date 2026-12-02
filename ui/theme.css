@@ -144,3 +144,14 @@ footer{background:var(--navy);color:#c9cfe8;border:0;max-width:none;margin-top:2
 .map-column:has(#side-route:empty){display:none}
 
 .field-help{display:block;font-size:10px;color:var(--muted);margin:6px 0 16px;line-height:1.5}
+
+.evidence{margin-top:12px;border-top:1px dashed var(--line);padding-top:8px;font-size:12px}
+.evidence summary{cursor:pointer;font-weight:600;color:var(--blue)}
+.evidence ul{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:8px}
+.claim{display:grid;gap:2px}
+.claim-tag{display:inline-flex;align-items:center;gap:5px;font-weight:600;width:fit-content;border-radius:999px;padding:3px 9px;background:var(--green-light);color:#14573a}
+.claim.flagged .claim-tag{background:var(--amber-l);color:#7a5200}
+.claim.unsupported .claim-tag{background:var(--coral-l);color:#8a2416}
+.claim-tag svg{width:12px;height:12px}
+.claim-detail{color:var(--muted);line-height:1.5;overflow-wrap:anywhere}
+.claim-detail a{color:var(--blue);white-space:nowrap}

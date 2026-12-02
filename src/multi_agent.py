@@ -23,7 +23,8 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
 from eval.evaluate import _haversine
-from eval.itinerary import (apply_weather, CATEGORIES, WALK_M_PER_MIN, best_alternative, better_alternative_exists, dwell_hours, infeasible_reason,
+from eval.audit import audit_summary, claim_evidence
+from eval.itinerary import (apply_weather, CATEGORIES, estimate_price, WALK_M_PER_MIN, best_alternative, better_alternative_exists, dwell_hours, infeasible_reason,
                             plan_rank, price_fit, requested_types, tentative_assessment, uncertainty_cost, verify)
 from tools import DATA, search_venues, walk_route, transit, weather, live_weather
 from discovery import discover_venues
@@ -37,6 +38,9 @@ class VenueFacts(BaseModel):
     vegan: bool | None = None
     vegan_quote: str | None = Field(default=None, max_length=300)
     vibe: list[str] = Field(default_factory=list)
+    entree_prices: list[float] = Field(default_factory=list, max_length=30)
+    dessert_prices: list[float] = Field(default_factory=list, max_length=30)
+    drink_prices: list[float] = Field(default_factory=list, max_length=30)
 
 
 class Stop(BaseModel):
@@ -279,6 +283,19 @@ def _words(text):
     return " ".join(re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).split())
 
 
+MENU_PRICE_FIELDS = ("entree_prices", "dessert_prices", "drink_prices")
+PRICE_TOKEN = re.compile(r"\$\s?(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?)|\b(\d{1,3}\.\d{2})\b")
+
+
+def ground_menu_prices(extracted, page_text):
+    """Keep only extracted menu prices that actually appear in the page as a dollar amount; drop the rest.
+
+    A price the model made up, or read from somewhere else, never reaches an estimate."""
+    printed = {float(a.replace(",", "") or b) for a, b in PRICE_TOKEN.findall(page_text or "")}
+    return {**extracted, **{field: [price for price in extracted.get(field) or [] if float(price) in printed]
+                            for field in MENU_PRICE_FIELDS}}
+
+
 def vegan_claim_supported(extracted, page_text):
     """A vegan yes/no only counts when the model's quoted words really appear in the page it was given.
 
@@ -412,7 +429,7 @@ def llm_view(venue):
 
 
 # The planner chooses among verified facts; links, addresses and quote text only add prompt length.
-PLANNER_DROP = LLM_VIEW_DROP | {"website", "address", "source", "provider", "verification", "evidence", "vegan_quote",
+PLANNER_DROP = LLM_VIEW_DROP | {"entree_prices", "dessert_prices", "drink_prices", "price_estimate_basis", "website", "address", "source", "provider", "verification", "evidence", "vegan_quote",
                                 "diet_search_hit"}
 
 
@@ -679,14 +696,20 @@ class MultiAgentRunner:
                 "false only when it explicitly says there are no vegan options; null for 'vegetarian' alone, "
                 "'can be made vegan on request', or a bare navigation link. "
                 "When vegan is true or false, copy the exact words from the page that show it into vegan_quote (under 20 words). "
+                "Also list dish and drink prices exactly as printed on the page: entree_prices for main courses, dessert_prices, "
+                "drink_prices; leave a list empty when the page prints none and never estimate. "
                 "Only use facts about the requested branch, not other locations. "
                 "Represent closing after midnight as 24+ hours. Do not invent prices.",
                 {**page, "requested_branch": {"name": venue["name"], "address": venue.get("address")}})
             ungrounded = not self.mock and not vegan_claim_supported(extracted, page["text"])
             if ungrounded:
                 extracted = {**extracted, "vegan": None, "vegan_quote": None}
-            record = {**venue, **{key: value for key, value in extracted.items() if value is not None},
+            extracted = ground_menu_prices(extracted, page["text"])
+            record = {**venue, **{key: value for key, value in extracted.items() if value is not None and value != []},
                       "evidence": {"source": page["source"], "url": page["url"]}}
+            estimate = estimate_price(record)
+            if estimate:
+                record.update(price_estimate_pp=estimate["amount"], price_estimate_basis=estimate["basis"])
             return record, {"venue_id": venue["id"], "category": venue.get("category"), "facts": extracted,
                             "source": page["source"], "cache_hit": page["cache_hit"], "page_chars": len(page["text"]),
                             "mentions": page.get("mentions"), "pages_read": page.get("pages_read"),
@@ -831,6 +854,7 @@ class MultiAgentRunner:
         tentative = "uncertain" in assessment
         status = "valid" if report["valid"] else "provisional" if tentative else "unresolved"
         report["details"]["tentative_blocker"] = None if tentative or report["valid"] else assessment["blocker"]
+        report["details"]["estimated_total_pp"] = assessment.get("estimated_total_pp")
         uncertain = assessment.get("uncertain", [])
         rank = plan_rank(status, uncertainty_cost(uncertain))
         improvable = (status == "provisional" and state["attempts"] < self.max_attempts and better_alternative_exists(
@@ -890,6 +914,8 @@ class MultiAgentRunner:
                              "estimated_cost_usd": 0.0 if self.mock else estimate_cost(self.usage),
                              "reasoning_tokens": sum(call["reasoning_tokens"] for call in self.call_log),
                              "node_seconds": dict(self.node_seconds), "calls": list(self.call_log)}
+        result["claims"] = claim_evidence(result.get("plan", {}), result["scenario"]["constraints"], result.get("facts", {}), result.get("uncertain", []))
+        result["claim_summary"] = audit_summary(result["claims"])
         result["diagnostics"] = self.diagnostics(result)
         result["explanation"] = explain_result(result)
         restricted = any(venue.get("provider") == "google" for venue in result["candidates"])
