@@ -146,7 +146,7 @@ def discover_venues(kinds, lat, lon, radius_m=5000, limit=60, cuisine=""):
     fetched_at = datetime.now(timezone.utc).isoformat()
     for venue in values:
         venue["retrieved_at"] = fetched_at
-        return {"venues": values[:int(limit)], "source": "OpenStreetMap / Overpass", "retrieved_at": fetched_at,
+    return {"venues": values[:int(limit)], "source": "OpenStreetMap / Overpass", "retrieved_at": fetched_at,
             "endpoint": endpoint,
             "matching_count": len(values), "returned_count": min(len(values), int(limit)),
             "truncated": len(values) > limit, "radius_m": radius_m,
