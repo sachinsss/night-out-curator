@@ -149,7 +149,8 @@ def done_keys(path):
     for line in path.read_text().splitlines():
         if line.strip():
             row = json.loads(line)
-            keys.add((row["scenario"], row["system"], row["repeat"]))
+            if "error" not in row:  # a failed run is tried again when the run is resumed
+                keys.add((row["scenario"], row["system"], row["repeat"]))
     return keys
 
 
@@ -397,7 +398,13 @@ def full_report(rows, log=None):
 
 
 def load_rows(path):
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    """All result rows; when a run was retried, only its latest row counts."""
+    latest = {}
+    for line in path.read_text().splitlines():
+        if line.strip():
+            row = json.loads(line)
+            latest[(row["scenario"], row["system"], row["repeat"])] = row
+    return list(latest.values())
 
 
 def main():

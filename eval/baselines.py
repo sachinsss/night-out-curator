@@ -78,6 +78,23 @@ def react_tools(runner, scenario, candidates, weather):
     return [list_venues, read_venue_page, get_weather]
 
 
+RATE_LIMIT_BACKOFF_S = (5, 15, 30)
+
+
+def invoke_with_backoff(runner, agent, payload, config, sleep=None):
+    """Run the tool-using agent, waiting and retrying when the provider rate-limits it (it makes many quick calls)."""
+    import random
+    import time
+    sleep = sleep or time.sleep
+    for retries in range(len(RATE_LIMIT_BACKOFF_S) + 1):
+        try:
+            return agent.invoke(payload, config)
+        except Exception as error:
+            if not runner.is_rate_limit(error) or retries >= len(RATE_LIMIT_BACKOFF_S):
+                raise
+            sleep(RATE_LIMIT_BACKOFF_S[retries] + random.uniform(0, 1))
+
+
 def react(runner, scenario, candidates, weather, extract_plan):
     from langgraph.prebuilt import create_react_agent
 
@@ -87,7 +104,7 @@ def react(runner, scenario, candidates, weather, extract_plan):
     request = (f"{scenario['request']}\n\nStops in order: {', '.join(requested_types(c))}. Budget ${c.get('budget_pp')} per "
                f"person, vegan required: {bool(c.get('vegan_required'))}, arrive about {c['target_hour']}:00, "
                f"walking limit {c.get('max_walk_m', 1200)} m.")
-    result = agent.invoke({"messages": [("user", request)]}, {"recursion_limit": 25})
+    result = invoke_with_backoff(runner, agent, {"messages": [("user", request)]}, {"recursion_limit": 25})
     calls = tokens_in = tokens_out = 0
     for message in result["messages"]:
         usage = getattr(message, "usage_metadata", None)
