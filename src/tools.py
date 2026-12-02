@@ -30,9 +30,9 @@ def set_live(live: bool):
     global _LIVE
     _LIVE = live
 
-def _get(url):
+def _get(url, timeout=40):
     return json.loads(urllib.request.urlopen(
-        urllib.request.Request(url, headers={"User-Agent": "night-out-curator/0.1"}), timeout=40).read())
+        urllib.request.Request(url, headers={"User-Agent": "night-out-curator/0.1"}), timeout=timeout).read())
 
 def _haversine(a_lat, a_lon, b_lat, b_lon):
     R = 6371000
@@ -155,9 +155,19 @@ def forecast_condition(feels_c, precip_prob, code=None):
     return "unknown" if feels_c is None and precip_prob is None else "clear"
 
 
+WEATHER_TIMEOUT_S = 5      # the forecast is a nicety; a slow service must never hold up a plan
+FORECAST_TTL_S = 1800      # forecasts for the same hour and place barely move in half an hour
+_FORECASTS = {}
+
+
 def live_weather(date, hour, lat, lon):
     """Open-Meteo forecast for the outing date and hour at (lat, lon). Raises when no live forecast exists."""
     import datetime as dt
+    import time
+    cache_key = (str(date), int(hour), round(lat, 1), round(lon, 1))
+    cached = _FORECASTS.get(cache_key)
+    if cached and time.monotonic() - cached[0] < FORECAST_TTL_S:
+        return dict(cached[1])
     day = dt.date.fromisoformat(str(date))
     today = dt.datetime.now(dt.timezone(dt.timedelta(hours=-7))).date()  # Phoenix has no daylight saving
     if not 0 <= (day - today).days <= 15:
@@ -166,13 +176,15 @@ def live_weather(date, hour, lat, lon):
         "latitude": round(lat, 4), "longitude": round(lon, 4), "timezone": "America/Phoenix",
         "hourly": "temperature_2m,apparent_temperature,precipitation_probability,wind_speed_10m,weather_code",
         "start_date": day.isoformat(), "end_date": day.isoformat()})
-    hourly = _get("https://api.open-meteo.com/v1/forecast?" + query)["hourly"]
+    hourly = _get("https://api.open-meteo.com/v1/forecast?" + query, WEATHER_TIMEOUT_S)["hourly"]
     index = [t[11:13] for t in hourly["time"]].index(f"{int(hour):02d}")
     temp, feels = hourly["temperature_2m"][index], hourly["apparent_temperature"][index]
     pop, code = hourly["precipitation_probability"][index], hourly["weather_code"][index]
-    return {"temp_c": temp, "feels_c": feels, "precip_prob": pop, "wind_kmh": hourly["wind_speed_10m"][index],
-            "condition": forecast_condition(feels, pop, code), "live": True, "date": day.isoformat(),
-            "source": "Open-Meteo live forecast"}
+    result = {"temp_c": temp, "feels_c": feels, "precip_prob": pop, "wind_kmh": hourly["wind_speed_10m"][index],
+              "condition": forecast_condition(feels, pop, code), "live": True, "date": day.isoformat(),
+              "source": "Open-Meteo live forecast"}
+    _FORECASTS[cache_key] = (time.monotonic(), dict(result))
+    return result
 
 
 @tool

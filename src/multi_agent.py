@@ -453,6 +453,7 @@ def merge_discoveries(results):
             "truncated": any(r.get("truncated") for r in results)}
 
 class MultiAgentRunner:
+    WEATHER_WAIT_S = 6  # longest the weather step waits for the background forecast
     ENRICHMENT_WORKERS = 6
 
     def __init__(self, mock=False, live_web=False, max_attempts=8, live_discovery=False, time_budget_s=120):
@@ -726,7 +727,13 @@ class MultiAgentRunner:
         constraints = scenario["constraints"]
         hour = constraints["target_hour"]
         observation = None
-        if self.live_discovery and constraints.get("outing_date"):
+        job = getattr(self, "weather_job", None)
+        if job is not None:  # started when the run began, so by now it has usually finished
+            try:
+                observation = job.result(timeout=self.WEATHER_WAIT_S)
+            except Exception as error:
+                observation = {**weather.invoke({"hour": hour}), "forecast_error": type(error).__name__}
+        elif self.live_discovery and constraints.get("outing_date"):
             places = [v for v in state["facts"].values() if v.get("lat") is not None and v.get("lon") is not None] or \
                      [v for v in state.get("candidates", []) if v.get("lat") is not None and v.get("lon") is not None]
             if places:
@@ -886,6 +893,12 @@ class MultiAgentRunner:
         if not kinds or len(kinds) > 4 or any(kind not in {"dinner", "after", "bar", "dessert", "cafe"} for kind in kinds):
             raise ValueError("Pilot supports 1-4 explicitly requested supported stop types")
         started = time.perf_counter()
+        # fetch the forecast in the background while venues are searched and checked; the weather step only collects it
+        forecast_pool, self.weather_job = None, None
+        area = constraints.get("area") or {}
+        if self.live_discovery and constraints.get("outing_date") and area.get("lat") is not None and area.get("lon") is not None:
+            forecast_pool = ThreadPoolExecutor(max_workers=1)
+            self.weather_job = forecast_pool.submit(live_weather, constraints["outing_date"], constraints["target_hour"], area["lat"], area["lon"])
         state = {"scenario": scenario, "attempts": 0, "trace": [], "rejected": []}
         out_of_time = False
         try:
@@ -895,6 +908,9 @@ class MultiAgentRunner:
             if time.monotonic() <= self.deadline:
                 raise  # an ordinary provider timeout, not the planning budget
             out_of_time = True
+        if forecast_pool is not None:
+            forecast_pool.shutdown(wait=False)
+        self.weather_job = None
         result = dict(state)
         best = result.get("best")
         if best and best["rank"] > plan_rank(result.get("status"), uncertainty_cost(result.get("uncertain", []))):

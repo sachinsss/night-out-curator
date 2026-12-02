@@ -147,3 +147,76 @@ class MetroDiscoveryTests(unittest.TestCase):
             update = runner.discovery(state)
         self.assertEqual(calls, ["Tempe", "Downtown Phoenix"])
         self.assertEqual({v["id"] for v in update["candidates"]}, {"Tempe", "Downtown Phoenix"})
+
+
+class ForecastSpeedTests(unittest.TestCase):
+    def setUp(self):
+        tools._FORECASTS.clear()
+        self.day = (PHX_TODAY + timedelta(days=2)).isoformat()
+
+    def test_forecast_request_uses_a_short_timeout(self):
+        with patch.object(tools, "_get", return_value=forecast()) as get:
+            tools.live_weather(self.day, 19, 33.4, -111.9)
+        self.assertEqual(get.call_args[0][1], tools.WEATHER_TIMEOUT_S)
+        self.assertLessEqual(tools.WEATHER_TIMEOUT_S, 5)
+
+    def test_same_hour_and_place_is_served_from_memory(self):
+        with patch.object(tools, "_get", return_value=forecast()) as get:
+            first = tools.live_weather(self.day, 19, 33.41, -111.91)
+            second = tools.live_weather(self.day, 19, 33.44, -111.94)
+            tools.live_weather(self.day, 20, 33.41, -111.91)
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(first, second)
+
+    def test_failures_are_not_remembered(self):
+        with patch.object(tools, "_get", side_effect=OSError("slow")):
+            with self.assertRaises(OSError):
+                tools.live_weather(self.day, 19, 33.4, -111.9)
+        with patch.object(tools, "_get", return_value=forecast()) as get:
+            tools.live_weather(self.day, 19, 33.4, -111.9)
+        self.assertEqual(get.call_count, 1)
+
+    def test_run_starts_the_forecast_before_the_graph_does_any_work(self):
+        runner = MultiAgentRunner(mock=True)
+        runner.live_discovery = True
+        seen = {}
+
+        def stream(state, config, stream_mode):
+            seen["job"] = runner.weather_job
+            seen["result"] = runner.weather_job.result(timeout=2)
+            raise RuntimeError("stop here")
+
+        runner.graph = type("G", (), {"stream": staticmethod(stream)})()
+        scenario = {"name": "t", "request": "x", "constraints": {"area": {"lat": 33.4, "lon": -111.9}, "outing_date": "2099-01-01",
+                                                                    "target_hour": 19, "stop_types": ["dinner"]}}
+        with patch("multi_agent.live_weather", return_value={"condition": "clear", "live": True}) as fetch:
+            with self.assertRaises(RuntimeError):
+                runner.run(scenario)
+        fetch.assert_called_once_with("2099-01-01", 19, 33.4, -111.9)
+        self.assertEqual(seen["result"]["condition"], "clear")
+
+    def test_weather_step_collects_the_background_forecast_without_fetching_again(self):
+        from concurrent.futures import Future
+        job = Future()
+        job.set_result({"temp_c": 40.0, "feels_c": 41.0, "precip_prob": 0, "condition": "hot", "live": True, "source": "Open-Meteo live forecast"})
+        runner = MultiAgentRunner(mock=True)
+        runner.live_discovery = True
+        runner.weather_job = job
+        state = NodeTests().state()
+        with patch("multi_agent.live_weather") as fetch:
+            update = runner.weather(state)
+        fetch.assert_not_called()
+        self.assertEqual(update["scenario"]["constraints"]["max_walk_m"], 500)
+
+    def test_a_failed_or_slow_forecast_never_blocks_the_plan(self):
+        from concurrent.futures import Future
+        runner = MultiAgentRunner(mock=True)
+        runner.live_discovery = True
+        runner.WEATHER_WAIT_S = 0.01
+        failed = Future()
+        failed.set_exception(OSError("boom"))
+        for job, label in ((failed, "OSError"), (Future(), "TimeoutError")):  # a Future never completed = a slow forecast
+            runner.weather_job = job
+            update = runner.weather(NodeTests().state())
+            self.assertEqual(update["weather"]["forecast_error"], label)
+            self.assertEqual(update["scenario"]["constraints"]["max_walk_m"], 1200)
