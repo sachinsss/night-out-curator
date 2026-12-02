@@ -23,9 +23,9 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
 from eval.evaluate import _haversine
-from eval.itinerary import (CATEGORIES, WALK_M_PER_MIN, best_alternative, better_alternative_exists, dwell_hours, infeasible_reason,
+from eval.itinerary import (apply_weather, CATEGORIES, WALK_M_PER_MIN, best_alternative, better_alternative_exists, dwell_hours, infeasible_reason,
                             plan_rank, price_fit, requested_types, tentative_assessment, uncertainty_cost, verify)
-from tools import DATA, search_venues, walk_route, transit, weather
+from tools import DATA, search_venues, walk_route, transit, weather, live_weather
 from discovery import discover_venues
 from explain import explain_result
 from google_maps import PHOENIX, google_best_leg, google_discovery
@@ -420,6 +420,21 @@ def planner_view(venue):
     return {key: value for key, value in venue.items() if key not in PLANNER_DROP}
 
 
+
+def merge_discoveries(results):
+    """Combine searches around several centres: one venue list (nearest distance kept), summed request counts."""
+    if len(results) == 1:
+        return results[0]
+    venues = {}
+    for result in results:
+        for venue in result["venues"]:
+            kept = venues.get(venue["id"])
+            if kept is None or venue.get("distance_m", 0) < kept.get("distance_m", 0):
+                venues[venue["id"]] = venue
+    return {**results[0], "venues": sorted(venues.values(), key=lambda venue: venue.get("distance_m", 0)),
+            "returned_count": len(venues), "request_count": sum(r.get("request_count", 0) for r in results),
+            "truncated": any(r.get("truncated") for r in results)}
+
 class MultiAgentRunner:
     ENRICHMENT_WORKERS = 6
 
@@ -546,9 +561,14 @@ class MultiAgentRunner:
         self.progress("Discovery", "Searching venue listings")
         constraints = state["scenario"]["constraints"]
         if self.live_discovery:
-            args = (requested_types(constraints), constraints["area"]["lat"], constraints["area"]["lon"],
-                    constraints.get("radius_m", 5000), constraints.get("candidate_limit", 60), constraints.get("cuisine", ""))
-            result = google_discovery(*args, area_name=constraints["area"].get("name", "Tempe"), vegan=bool(constraints.get("vegan_required"))) if constraints.get("venue_provider") == "google" else discover_venues(*args)
+            area = constraints["area"]
+            results = []
+            for centre in area.get("centers") or [area]:  # a multi-centre area (metro) is searched around each centre
+                args = (requested_types(constraints), centre["lat"], centre["lon"],
+                        constraints.get("radius_m", 5000), constraints.get("candidate_limit", 60), constraints.get("cuisine", ""))
+                results.append(google_discovery(*args, area_name=centre.get("name", "Tempe"), vegan=bool(constraints.get("vegan_required")))
+                               if constraints.get("venue_provider") == "google" else discover_venues(*args))
+            result = merge_discoveries(results)
             self.store.register_sources(result["venues"])
             return {"candidates": result["venues"],
                     "trace": self.event(state, "discovery", {**{key: value for key, value in result.items() if key != "venues"},
@@ -678,9 +698,25 @@ class MultiAgentRunner:
                            "detail": safe_detail(error)}
 
     def weather(self, state):
-        self.progress("Weather", "Checking available weather data")
-        observation = weather.invoke({"hour": state["scenario"]["constraints"]["target_hour"]})
-        return {"weather": observation, "trace": self.event(state, "weather", observation)}
+        self.progress("Weather", "Checking the forecast for the outing")
+        scenario = state["scenario"]
+        constraints = scenario["constraints"]
+        hour = constraints["target_hour"]
+        observation = None
+        if self.live_discovery and constraints.get("outing_date"):
+            places = [v for v in state["facts"].values() if v.get("lat") is not None and v.get("lon") is not None] or \
+                     [v for v in state.get("candidates", []) if v.get("lat") is not None and v.get("lon") is not None]
+            if places:
+                try:
+                    observation = live_weather(constraints["outing_date"], hour, sum(v["lat"] for v in places) / len(places),
+                                               sum(v["lon"] for v in places) / len(places))
+                except Exception as error:
+                    observation = {**weather.invoke({"hour": hour}), "forecast_error": type(error).__name__}
+        if observation is None:
+            observation = weather.invoke({"hour": hour})
+        adjusted, observation = apply_weather(constraints, observation)
+        return {"weather": observation, "scenario": {**scenario, "constraints": adjusted},
+                "trace": self.event(state, "weather", observation)}
 
     def planner(self, state):
         self.progress("Planner", "Building an itinerary")

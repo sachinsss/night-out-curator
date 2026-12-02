@@ -265,3 +265,21 @@ def verify(plan, constraints, facts=None):
         details["arrival_hours"] = hours
     return {"checks": checks, "details": details,
             "score": sum(checks.values()) / len(checks), "valid": all(checks.values())}
+
+WEATHER_WALK_CAPS_M = {"rain": 400, "hot": 500, "cold": 600}
+WEATHER_REASONS = {"rain": "Rain is likely", "hot": "It will feel very hot", "cold": "It will feel cold"}
+
+
+def apply_weather(constraints, weather):
+    """Tighten the walking limit for bad weather. Only live forecasts act; the user's own limit is never raised.
+
+    Returns (constraints, weather) where weather gains walk_cap_m, adjusted and note."""
+    weather = dict(weather or {})
+    cap = WEATHER_WALK_CAPS_M.get(weather.get("condition")) if weather.get("live") else None
+    chosen = constraints.get("max_walk_m", 1200)
+    if cap is None or cap >= chosen:
+        weather.update(walk_cap_m=None, adjusted=False, note=None)
+        return constraints, weather
+    weather.update(walk_cap_m=cap, adjusted=True,
+                   note=f"{WEATHER_REASONS[weather['condition']]}, so walking is limited to {cap} m per hop (you chose {chosen} m); longer hops need transit.")
+    return {**constraints, "max_walk_m": cap, "user_max_walk_m": chosen}, weather

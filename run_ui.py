@@ -16,7 +16,7 @@ from datetime import date, datetime
 ROOT = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "src"))
 load_dotenv(ROOT / ".env")
-from multi_agent import MultiAgentRunner
+from multi_agent import MultiAgentRunner, merge_discoveries
 from explain import request_mismatches
 from discovery import AREAS, DiscoveryError, discover_venues, requested_cuisine
 from tools import search_venues
@@ -68,9 +68,12 @@ def browse_request(payload):
     request = UIRequest.model_validate(payload)
     area = AREAS[request.search_area]
     if request.data_mode == "live":
-        args = (["dinner", "dessert", "cafe", "bar"], area["lat"], area["lon"], request.radius_m,
-            request.candidate_limit, requested_cuisine(request.request, request.cuisine))
-        result = google_discovery(*args, area_name=area["name"]) if request.venue_provider == "google" else discover_venues(*args)
+        results = []
+        for centre in area.get("centers") or [area]:
+            args = (["dinner", "dessert", "cafe", "bar"], centre["lat"], centre["lon"], request.radius_m,
+                    request.candidate_limit, requested_cuisine(request.request, request.cuisine))
+            results.append(google_discovery(*args, area_name=centre["name"]) if request.venue_provider == "google" else discover_venues(*args))
+        result = merge_discoveries(results)
     else:
         venues = []
         for kind in ["dinner", "after"]:

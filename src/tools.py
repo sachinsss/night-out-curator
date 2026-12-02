@@ -138,25 +138,57 @@ def transit(from_lat: float, from_lon: float, to_lat: float, to_lon: float,
     return {"total_min": round(d / 1000 / 25 * 60) + 8, "legs": ["estimate (bus/rail)"]}
 
 
+STORM_CODES = {95, 96, 99}
+RAIN_POP = 40        # precipitation probability (%) above which the night counts as wet
+HOT_FEELS_C = 38     # apparent temperature (C), about 100 F
+COLD_FEELS_C = 2
+
+
+def forecast_condition(feels_c, precip_prob, code=None):
+    """One label for the night: rain, hot, cold or clear. Unknown inputs never invent a hazard."""
+    if (precip_prob is not None and precip_prob > RAIN_POP) or code in STORM_CODES:
+        return "rain"
+    if feels_c is not None and feels_c >= HOT_FEELS_C:
+        return "hot"
+    if feels_c is not None and feels_c <= COLD_FEELS_C:
+        return "cold"
+    return "unknown" if feels_c is None and precip_prob is None else "clear"
+
+
+def live_weather(date, hour, lat, lon):
+    """Open-Meteo forecast for the outing date and hour at (lat, lon). Raises when no live forecast exists."""
+    import datetime as dt
+    day = dt.date.fromisoformat(str(date))
+    today = dt.datetime.now(dt.timezone(dt.timedelta(hours=-7))).date()  # Phoenix has no daylight saving
+    if not 0 <= (day - today).days <= 15:
+        raise ValueError("Outing date is outside the live forecast window")
+    query = urllib.parse.urlencode({
+        "latitude": round(lat, 4), "longitude": round(lon, 4), "timezone": "America/Phoenix",
+        "hourly": "temperature_2m,apparent_temperature,precipitation_probability,wind_speed_10m,weather_code",
+        "start_date": day.isoformat(), "end_date": day.isoformat()})
+    hourly = _get("https://api.open-meteo.com/v1/forecast?" + query)["hourly"]
+    index = [t[11:13] for t in hourly["time"]].index(f"{int(hour):02d}")
+    temp, feels = hourly["temperature_2m"][index], hourly["apparent_temperature"][index]
+    pop, code = hourly["precipitation_probability"][index], hourly["weather_code"][index]
+    return {"temp_c": temp, "feels_c": feels, "precip_prob": pop, "wind_kmh": hourly["wind_speed_10m"][index],
+            "condition": forecast_condition(feels, pop, code), "live": True, "date": day.isoformat(),
+            "source": "Open-Meteo live forecast"}
+
+
 @tool
 def weather(hour: int = 19) -> dict:
-    """Weather for the outing date at a given hour (24h). Returns temp_c, precip_prob, condition."""
+    """Bundled sample weather for a given hour (24h). Returns temp_c, precip_prob, condition."""
     if _LIVE:
         try:
-            wq = urllib.parse.urlencode({"latitude": _WEATHER["lat"], "longitude": _WEATHER["lon"],
-                                         "hourly": "temperature_2m,precipitation_probability,weather_code",
-                                         "timezone": "America/Phoenix", "forecast_days": 1})
-            w = _get("https://api.open-meteo.com/v1/forecast?" + wq)
-            idx = [t[11:13] for t in w["hourly"]["time"]].index(f"{hour:02d}")
-            tc, pp = w["hourly"]["temperature_2m"][idx], w["hourly"]["precipitation_probability"][idx]
-            return {"temp_c": tc, "precip_prob": pp, "condition": "rain" if pp > 40 else "clear"}
+            return live_weather(_WEATHER["date"], hour, _WEATHER["lat"], _WEATHER["lon"])
         except Exception:
             pass
     for t, vals in _WEATHER["hourly"].items():
         if t[11:13] == f"{hour:02d}":
-            return {"temp_c": vals["temp_c"], "precip_prob": vals["precip_prob"],
-                    "condition": "rain" if vals["precip_prob"] > 40 else "clear"}
-    return {"temp_c": None, "precip_prob": None, "condition": "unknown"}
+            return {"temp_c": vals["temp_c"], "feels_c": vals["temp_c"], "precip_prob": vals["precip_prob"],
+                    "condition": forecast_condition(vals["temp_c"], vals["precip_prob"]), "live": False,
+                    "source": "Bundled sample (not live)"}
+    return {"temp_c": None, "precip_prob": None, "condition": "unknown", "live": False, "source": "No weather data"}
 
 
 BASELINE_TOOLS = [search_venues, walk_route, transit, weather]

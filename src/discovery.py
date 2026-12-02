@@ -12,7 +12,9 @@ from tools import _haversine
 
 AREAS = {"tempe": {"name": "Tempe", "lat": 33.4255, "lon": -111.9400},
          "phoenix": {"name": "Downtown Phoenix", "lat": 33.4484, "lon": -112.0740},
-         "metro": {"name": "Phoenix / Tempe metro", "lat": 33.4484, "lon": -112.0100}}
+         "metro": {"name": "Phoenix / Tempe metro", "lat": 33.4484, "lon": -112.0100,
+                   # the midpoint lies between the two centres, so a 5 km search there misses both; search each centre
+                   "centers": [{"name": "Tempe", "lat": 33.4255, "lon": -111.9400}, {"name": "Downtown Phoenix", "lat": 33.4484, "lon": -112.0740}]}}
 KINDS = {"dinner": {"restaurant", "fast_food"}, "dessert": {"ice_cream"},
          "cafe": {"cafe"}, "bar": {"bar", "pub"}, "after": {"ice_cream", "cafe", "bar", "pub"}}
 CATEGORIES = {"restaurant": "restaurant", "fast_food": "restaurant", "ice_cream": "dessert",
