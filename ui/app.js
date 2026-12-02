@@ -103,6 +103,8 @@ for (const field of ['search-area','search-radius']) byId(field).addEventListene
 
 let confirmMismatch = false;
 byId('plan-form').addEventListener('input', () => { confirmMismatch = false; });
+byId('request').addEventListener('input', () => { const t = byId('request').value.toLowerCase(); if (/\bvegan\b/.test(t) && !/\b(no|not|non)[- ]vegan\b/.test(t)) byId('vegan').checked = true; });
+if (/\bvegan\b/i.test(byId('request').value)) byId('vegan').checked = true;
 
 function formPayload() {
   return {confirm_mismatch:confirmMismatch,request:byId('request').value,cuisine:byId('cuisine').value,venue_provider:byId('venue-provider').value,outing_date:byId('outing-date').value,stop_types:[...requestedStops],budget_pp:Number(byId('budget').value),party_size:Number(byId('party').value),target_hour:Number(byId('hour').value),max_walk_m:Number(byId('walk').value),allow_transit:byId('transit').checked,mood:byId('mood').value,vegan_required:byId('vegan').checked,mock:document.querySelector('input[name=mode]:checked').value === 'mock',max_attempts:Number(byId('attempts').value),data_mode:byId('data-mode').value,search_area:byId('search-area').value,radius_m:Number(byId('search-radius').value),candidate_limit:Number(byId('candidate-limit').value)};
@@ -240,7 +242,9 @@ function renderResult(result) {
   document.querySelector('.source-note span').textContent = live ? 'Live provider listings; website facts may be incomplete' : 'Bundled annotated venue snapshot';
   if(result.candidates) renderCatalog({venues:result.candidates,provider:result.restricted_content ? 'google' : undefined,source:live ? result.candidates[0]?.source || 'Live provider' : 'Fixture catalog',area:result.scenario?.constraints?.area,returned_count:result.candidates.length,coverage_note:live ? 'Bounded discovery results; not exhaustive.' : 'Archived annotations, not verified live data.'});
   const conditions = result.weather || {};
-  byId('weather').innerHTML = `${icon(conditions.condition === 'rain' ? 'cloud-rain' : 'sun')}<span>${conditions.temp_c ?? '?'} C / ${escapeHtml(conditions.condition || 'Unknown')}<br><small>Bundled weather sample</small></span>`;
+  const feelsF = conditions.temp_c == null ? null : Math.round(conditions.temp_c * 9 / 5 + 32);
+  const weatherIcon = conditions.condition === 'rain' ? 'cloud-rain' : 'sun';
+  byId('weather').innerHTML = `${icon(weatherIcon)}<span>${conditions.temp_c ?? '?'} C${feelsF === null ? '' : ` / ${feelsF} F`} / ${escapeHtml(conditions.condition || 'Unknown')}<br><small>${escapeHtml(conditions.source || 'Weather unavailable')}${conditions.note ? ' - ' + escapeHtml(conditions.note) : ''}</small></span>`;
   byId('event-count').textContent = (result.trace || []).length;
   byId('activity-output').className = '';
   byId('activity-output').innerHTML = (result.trace || []).map((event, index) => `<details class="activity-event"><summary><span class="event-index">${String(index + 1).padStart(2, '0')}</span><strong>${escapeHtml(event.node[0].toUpperCase() + event.node.slice(1))}</strong><span class="event-description">${escapeHtml(eventDescription(event))}</span></summary><pre>${escapeHtml(JSON.stringify(event.observation, null, 2))}</pre></details>`).join('');
