@@ -156,3 +156,5 @@ footer{background:var(--navy);color:#c9cfe8;border:0;max-width:none;margin-top:2
 .claim-detail a{color:var(--blue);white-space:nowrap}
 
 i[data-lucide]{font-style:normal;display:inline-flex;align-items:center;justify-content:center;min-width:1em}
+
+.check.muted{opacity:.6}
