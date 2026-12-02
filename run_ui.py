@@ -16,12 +16,15 @@ from datetime import date, datetime
 ROOT = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "src"))
 load_dotenv(ROOT / ".env")
-from multi_agent import MultiAgentRunner
+from multi_agent import MultiAgentRunner, merge_discoveries
+from explain import request_mismatches
 from discovery import AREAS, DiscoveryError, discover_venues, requested_cuisine
 from tools import search_venues
 from google_maps import PHOENIX, google_discovery
+from result_cache import ResultCache
 
 RUN_LOCK = threading.Lock()
+RESULT_CACHE = ResultCache(int(os.getenv("RESULT_CACHE_TTL_S", "900")))
 
 
 class UIRequest(BaseModel):
@@ -31,10 +34,11 @@ class UIRequest(BaseModel):
     party_size: int = Field(ge=1, le=20)
     target_hour: int = Field(ge=0, le=23)
     max_walk_m: int = Field(ge=0, le=5000)
+    allow_transit: bool = True
     mood: Literal["chill", "lively", "quiet", "casual", "romantic", ""] = "chill"
     vegan_required: bool = False
     mock: bool = False
-    max_attempts: int = Field(default=2, ge=1, le=4)
+    max_attempts: int = Field(default=3, ge=1, le=8)
     data_mode: Literal["live", "fixture"] = "fixture"
     search_area: Literal["tempe", "phoenix", "metro"] = "tempe"
     radius_m: int = Field(default=5000, ge=500, le=30000)
@@ -47,6 +51,13 @@ class UIRequest(BaseModel):
 def run_request(payload, on_progress=None):
     request = UIRequest.model_validate(payload)
     values = request.model_dump(mode="json")
+    key = ResultCache.key({**values, "text": request.request}, f"{os.getenv('LLM_PROVIDER', '')}/{os.getenv('LLM_MODEL', '')}")
+    cacheable = request.data_mode == "live" and not request.mock and not ResultCache.outing_is_soon(
+        request.outing_date, request.target_hour, datetime.now(PHOENIX))
+    if cacheable and not payload.get("fresh"):
+        saved = RESULT_CACHE.get(key)
+        if saved:
+            return saved
     data_mode = values.pop("data_mode")
     area = AREAS[values.pop("search_area")]
     text = values.pop("request")
@@ -56,7 +67,11 @@ def run_request(payload, on_progress=None):
     scenario = {"name": "browser_run", "request": text, "constraints": constraints}
     runner = MultiAgentRunner(mock=request.mock, max_attempts=request.max_attempts, live_discovery=data_mode == "live")
     result = runner.run(scenario, on_progress=on_progress)
+    if result.get("failure_reason") == "time_budget_exhausted":
+        raise TimeoutError(result["failure_detail"])
     result["display_source"] = "New run"
+    if cacheable:
+        RESULT_CACHE.put(key, result)
     return result
 
 
@@ -64,9 +79,12 @@ def browse_request(payload):
     request = UIRequest.model_validate(payload)
     area = AREAS[request.search_area]
     if request.data_mode == "live":
-        args = (["dinner", "dessert", "cafe", "bar"], area["lat"], area["lon"], request.radius_m,
-            request.candidate_limit, requested_cuisine(request.request, request.cuisine))
-        result = google_discovery(*args, area_name=area["name"]) if request.venue_provider == "google" else discover_venues(*args)
+        results = []
+        for centre in area.get("centers") or [area]:
+            args = (["dinner", "dessert", "cafe", "bar"], centre["lat"], centre["lon"], request.radius_m,
+                    request.candidate_limit, requested_cuisine(request.request, request.cuisine))
+            results.append(google_discovery(*args, area_name=centre["name"]) if request.venue_provider == "google" else discover_venues(*args))
+        result = merge_discoveries(results)
     else:
         venues = []
         for kind in ["dinner", "after"]:
@@ -110,6 +128,7 @@ class UIHandler(BaseHTTPRequestHandler):
             self.reply(200, {"provider": os.getenv("LLM_PROVIDER", "openai"),
                              "model": os.getenv("LLM_MODEL", "default"),
                              "region": os.getenv("AWS_REGION", ""), "stop_limit": 4,
+                             "maps_embed_key": os.getenv("GOOGLE_MAPS_EMBED_KEY", ""),
                              "discovery_provider": "Google Maps" if os.getenv("GOOGLE_MAPS_API_KEY") else "Geoapify" if os.getenv("GEOAPIFY_KEY") else "OpenStreetMap / Overpass"})
             return
         if path == "/api/sample":
@@ -122,7 +141,7 @@ class UIHandler(BaseHTTPRequestHandler):
                 self.reply(200, {"status": "empty"})
             return
         files = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
-                 "/style.css": ("style.css", "text/css")}
+                 "/style.css": ("style.css", "text/css"), "/theme.css": ("theme.css", "text/css")}
         if path not in files:
             self.reply(404, {"error": "Not found."})
             return
@@ -149,6 +168,12 @@ class UIHandler(BaseHTTPRequestHandler):
         except (ValueError, ValidationError):
             self.reply(400, {"error": "Check the requested stops, budget, time and party size."})
             return
+        if self.path == "/api/run" and not payload.get("confirm_mismatch"):
+            problems = request_mismatches(payload.get("request", ""), payload)
+            if problems:
+                self.reply(422, {"error": "Your request text and the form disagree. Fix them, or press the button again to plan with the form values.",
+                                 "mismatches": problems})
+                return
         if not RUN_LOCK.acquire(blocking=False):
             self.reply(409, {"error": "Another run is in progress. Try again after it finishes."})
             return

@@ -106,10 +106,54 @@ Maps demo key can be used for its supported test APIs; keep it separate from Gem
 Select an outing date so Google hours are evaluated at the requested local time.
 Google-source plans use Google walking routes; weather remains a bundled sample.
 
-Google price ranges and tiers are guidance, not exact meal quotes. A plan can be
-**provisional** when the upper guidance range fits the cap but exact cost is unverified;
-its exact-budget check remains false. Vegetarian indicators never establish vegan
-suitability. Dietary requests with insufficient menu evidence remain unresolved.
+Google price ranges and tiers are guidance, not exact meal quotes. A plan is
+**provisional** (shown as a tentative plan) when nothing is contradicted but some
+claims are unverified: stops, hours and travel pass, no stop is known to lack vegan
+options, and the budget is not known to be exceeded. The result lists every
+unverified claim in `uncertain` (for example "vegan options not verified; confirm with
+the venue"), the exact-budget and dietary checks stay false, and it still counts as a
+hard-constraint miss in metrics. A stop known to be non-vegan, known prices over the
+budget, or failed hours/travel make the plan **unresolved**. Vegetarian indicators
+never establish vegan suitability.
+Page reading: venue pages are read up to 2 MB (many sites inline hundreds of KB of scripts before
+any visible text; the old 200 KB cap cut the menu text off). `python3 scripts/check_pages.py` explains,
+per venue, why a website yielded no diet or price evidence.
+
+PDF menus: a menu linked as a PDF is read (first 8 pages, up to 8 MB, text only via `pypdf`);
+scanned or image-only PDFs give no text and stay unverified.
+
+Retries without extra model calls: when the Critic finds a better untried combination of checked venues,
+the system applies it directly (marked `repaired`) instead of asking the planner again, which saves a full
+planning call (about 10k tokens). Unverified vegan claims count as worse than unverified prices when
+ranking alternatives. The planner prompt carries only decision facts (no URLs, addresses or quote text).
+
+Skipped extraction: with a vegan diet required, a venue whose pages never mention vegan or plant-based dishes
+is not sent to the model for extraction (it cannot support a vegan claim); it stays a listing-only candidate
+with diet unverified. This roughly halves extraction calls (cost and latency). Enrichment runs 6 workers
+by default (`ENRICHMENT_WORKERS`).
+
+Evidence-first screening: when a vegan diet is required, the pages of up to 12 more candidates are fetched
+without any model call, and those whose pages mention vegan or plant-based dishes (at most a few) are
+added to the venues sent for extraction, so the result does not depend on which venues the shortlist
+model happened to choose. Vegan claims still need a quote found in the page text.
+
+Diet-aware discovery: when a vegan diet is required, Google discovery also runs a "vegan friendly"
+search per stop type (one extra Places request each), flags those venues `diet_search_hit`, and the
+shortlist prefers them, since diet-focused listings are likelier to publish menus we can verify.
+
+Price-aware selection: each venue carries `fits_budget_share` (its exact price or the top of
+its price guidance against an even share of the budget), which the shortlist and planner
+prompts and the shortlist top-up use to prefer venues likely to fit. If a tentative plan
+has a better untried combination among the checked venues, the planner gets another
+attempt (within the retry limit) and is told what is still unverified; the best plan found
+across attempts is kept, so a retry can never make the result worse. If a model proposes an
+itinerary the Critic already rejected, the system swaps in the best untried combination of the
+venues already checked (marked `repaired` in diagnostics) instead of trusting the repeat.
+Before planning, the browser app compares the request text with the form (stops, vegan,
+budget, party size, start time, cuisine) and stops with a plain list of disagreements;
+pressing the button again plans with the form values. Every unsuccessful or tentative
+run carries an `explanation` (headline, reasons, next steps), for example when no
+vegan-verified venue exists for a stop. Both checks are rule based, not model based.
 Google results use Google Maps attribution and links, not the OpenStreetMap panel.
 Raw Google Places JSON export is disabled; CLI Google output is restricted to metrics
 and check outcomes. No user photos or reviews are requested with the demo key.
@@ -216,7 +260,7 @@ require `AWS_SESSION_TOKEN`. Do not put credentials in chat or commit them.
 ```bash
 python scripts/check_bedrock.py
 python scripts/check_bedrock.py --invoke
-python run_multi_agent.py --scenario examples/test1.json --max-attempts 2 --output artifacts/bedrock_flow.json
+python run_multi_agent.py --scenario examples/test1.json --max-attempts 2 --output artifacts/bedrock_flow.json  # 1-8 attempts, default 3
 ```
 
 The first command only checks presence; `--invoke` sends one small request.
@@ -250,9 +294,14 @@ website dataset or evidence of current venue availability.
 
 Scenario constraints may include `stop_types`, such as `["dinner", "dessert", "bar"]`.
 The current prototype supports 1-4 explicitly requested stops. Legacy scenarios default
-to dinner plus one after-stop. Each stop is scheduled using `stop_interval_hours`
-(default 2); actual visit duration, weekday-specific opening times, reservations,
-party capacity, and tax/tip are not yet modeled. All stops must satisfy a vegan request.
+to dinner plus one after-stop. The schedule starts at the requested start time; each
+next arrival adds the time spent at the previous stop (`dwell_hours`, legacy name
+`stop_interval_hours`, default 2) plus the leg's travel time (Google Routes minutes when
+verified, otherwise a walking estimate), and opening hours are checked at those arrival
+times. If every candidate for a stop is definitely closed in that window, the run stops
+early as impossible (`closed_at_requested_time`) instead of retrying; unknown hours never
+count as closed. Weekday-specific fixture hours, reservations, party capacity, and
+tax/tip are not yet modeled. All stops must satisfy a vegan request.
 The pilot uses straight-line walking checks; unverified transit samples or estimates
 cannot satisfy the verifier's transit constraint.
 
@@ -274,6 +323,51 @@ on purpose (one tool-using agent), so the full multi-agent project can measurabl
 
 > Cost and keys: every data source is free and needs no credit card. The only paid part is the LLM,
 > and even that has free, no-card options (Gemini Flash free tier, or local Ollama).
+
+## Live comparison, human ratings and the results report
+
+These commands measure the system against the milestone targets. Run them from the repository root inside the
+project virtual environment, with the model and Google keys in `.env`. They call live services, so expect real
+model and Google costs (a full run of 13 scenarios and 4 systems is roughly a few dollars and 20 to 40 minutes).
+
+```bash
+python3 eval/compare_live.py                  # 13 live scenarios x 4 systems, resumable
+python3 eval/compare_live.py --only vegan_dinner_after --repeats 3   # a single scenario, repeated
+python3 eval/compare_live.py --summarize-only # rebuild the tables from finished rows
+python3 scripts/make_rating_sheet.py          # blinded sheet for human raters
+python3 scripts/score_ratings.py rater1.csv rater2.csv rater3.csv
+python3 scripts/make_factcheck_sheet.py --size 40
+python3 scripts/score_factcheck.py artifacts/private/factcheck_sheet.csv
+python3 scripts/make_report.py                # writes reports/results.md from measured numbers only
+```
+
+Systems compared (same model, same discovered venues, same referee):
+`full` is this system; `single_call` is its planner prompt run once over the same evidence, with no Critic loop,
+retries or repairs; `react` is a tool-using agent (list venues, read a venue page, weather) in one free-form pass;
+`listing_only` is one model call over the Google listings alone. The scenario set is `eval/live_scenarios.json`
+(vegan and non-vegan, 1 to 3 stops, several areas and budgets, plus two impossible requests that should be declined).
+The outing date defaults to the next Friday (`--date` overrides it).
+
+Metric definitions (feasible scenarios unless stated):
+- *hard-constraint satisfaction*: mean share of checks passed per run (structure, budget, dietary, hours, travel,
+  cuisine when asked); a run with no plan scores 0.
+- *valid-plan rate*: share of runs where every check passes. Unknown never counts as a pass, so the budget check
+  needs an exact per-person price. *Valid excluding price evidence* leaves out only that check.
+- *unflagged diet violations*: share of vegan runs whose plan has a stop with no vegan evidence that the plan did not
+  flag as uncertain. Baselines flag nothing, so any unverified vegan stop counts.
+- *claims evidenced or flagged*: every diet, price, hours and travel claim in a presented plan is evidenced (a
+  verified fact), flagged (listed as uncertain) or unsupported; the rate is (evidenced + flagged) / all claims.
+- *latency and cost*: end to end per request, including discovery and evidence collection. A baseline that
+  consumes the full system's evidence is charged for collecting it.
+- *infeasible abstention*: share of the impossible scenarios where no plan was presented.
+- *mood, usefulness and factual accuracy* come from people (`docs/rating_protocol.md`).
+
+Limits to state with any result: the referee shares its rules with the system's Critic, so the comparison shows what
+the loop adds rather than independently auditing the rules; party capacity and live availability are not verified;
+few scenarios and live data make small differences unreliable. Raw Google Maps content is never saved in result
+files; `artifacts/private/` holds venue names for raters and is ignored by Git.
+
+Demo walkthrough: `docs/demo_script.md`.
 
 ## What it does (the agent loop)
 

@@ -39,4 +39,13 @@ def get_llm(temperature: float = 0.0):
             config=Config(connect_timeout=10, read_timeout=30,
                           retries={"total_max_attempts": 2, "mode": "standard"}),
         )
-    return init_chat_model(model, model_provider=provider, temperature=temperature)
+    options = {}
+    level = os.getenv("LLM_THINKING_LEVEL", "").strip().lower()
+    if provider == "google_genai":
+        # Gemini 3 reasons by default; "low" cuts latency and output tokens. Set LLM_THINKING_LEVEL=default to opt out.
+        level = level or ("low" if model.startswith("gemini-3") else "")
+        if level and level != "default":
+            options["thinking_level"] = level
+        # The client defaults to 6 retries with backoff, which can silently burn minutes on a failing request.
+        options["max_retries"] = int(os.getenv("LLM_MAX_RETRIES", "2"))
+    return init_chat_model(model, model_provider=provider, temperature=temperature, **options)
