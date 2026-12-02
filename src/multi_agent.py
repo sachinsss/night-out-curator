@@ -28,7 +28,7 @@ from eval.itinerary import (apply_weather, CATEGORIES, estimate_price, WALK_M_PE
                             plan_rank, price_fit, requested_types, tentative_assessment, uncertainty_cost, verify)
 from tools import DATA, search_venues, walk_route, transit, weather, live_weather
 from discovery import discover_venues
-from explain import explain_result
+from explain import rate_limit_failures, QUOTA_DETAIL, explain_result
 from google_maps import PHOENIX, google_best_leg, google_discovery
 
 
@@ -787,6 +787,14 @@ class MultiAgentRunner:
                 "trace": self.event(state, "planner", plan)}
 
     @staticmethod
+    def mark_quota_failure(result):
+        """An unresolved run whose model calls were refused by the provider's quota says so, instead of failing silently."""
+        if result.get("status") == "unresolved" and result.get("failure_reason") in (None, "time_budget_exhausted") \
+                and rate_limit_failures(result):
+            result.update(failure_reason="model_rate_limited", failure_detail=QUOTA_DETAIL)
+        return result
+
+    @staticmethod
     def repair_repeat(plan, state, constraints):
         """A model may propose an itinerary the Critic already rejected. Rather than spend another call on the same
         evidence, swap in the best untried combination of the venues already checked; the Critic verifies it as usual."""
@@ -930,6 +938,7 @@ class MultiAgentRunner:
                              "estimated_cost_usd": 0.0 if self.mock else estimate_cost(self.usage),
                              "reasoning_tokens": sum(call["reasoning_tokens"] for call in self.call_log),
                              "node_seconds": dict(self.node_seconds), "calls": list(self.call_log)}
+        self.mark_quota_failure(result)
         result["claims"] = claim_evidence(result.get("plan", {}), result["scenario"]["constraints"], result.get("facts", {}), result.get("uncertain", []))
         result["claim_summary"] = audit_summary(result["claims"])
         result["diagnostics"] = self.diagnostics(result)

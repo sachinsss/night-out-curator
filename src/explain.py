@@ -95,6 +95,22 @@ IMPOSSIBLE = {
 }
 
 
+def rate_limit_failures(result):
+    """Number of model calls in a run that failed on the provider's rate limit or quota after the app's own retries."""
+    count = 0
+    for event in result.get("trace", []):
+        observation = event["observation"]
+        if event["node"] == "planner" and "RateLimit" in str(observation.get("error", "")):
+            count += 1
+        if event["node"] == "enrichment":
+            count += sum("RateLimit" in str(item.get("error", "")) for item in observation if isinstance(item, dict))
+    return count
+
+
+QUOTA_DETAIL = ("The AI model refused the requests because its rate limit or quota was reached, so no plan could be built. "
+                "This is not a problem with your request.")
+
+
 def explain_result(result):
     """Short plain-language account of a run: {"kind", "headline", "reasons", "next_steps"} or None when valid."""
     status = result.get("status")
@@ -105,6 +121,11 @@ def explain_result(result):
                 "reasons": [item["note"] for item in result.get("uncertain", [])],
                 "next_steps": ["Confirm the flagged items with the venues before you go."]}
     reason = result.get("failure_reason")
+    if reason == "model_rate_limited":
+        return {"kind": "unavailable", "headline": "The AI model's rate limit or quota was reached, so no plan could be built.",
+                "reasons": [result.get("failure_detail") or QUOTA_DETAIL],
+                "next_steps": ["Wait a few minutes and try again.",
+                               "If it keeps happening, check the quota and billing of the model's API key."]}
     if reason in IMPOSSIBLE:
         headline, steps = IMPOSSIBLE[reason]
         detail = result.get("failure_detail")

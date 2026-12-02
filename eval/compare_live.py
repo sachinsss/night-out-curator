@@ -82,16 +82,7 @@ class ProviderRateLimit(RuntimeError):
     """A model call kept failing on the provider's rate limit, so the run measures the quota, not the system."""
 
 
-def rate_limit_failures(result):
-    """Number of model calls in a finished full run that failed on the provider's rate limit after the app's own retries."""
-    count = 0
-    for event in result.get("trace", []):
-        observation = event["observation"]
-        if event["node"] == "planner" and "RateLimit" in str(observation.get("error", "")):
-            count += 1
-        if event["node"] == "enrichment":
-            count += sum("RateLimit" in str(item.get("error", "")) for item in observation if isinstance(item, dict))
-    return count
+from explain import rate_limit_failures  # noqa: E402  (shared with the app)
 
 
 def run_full(scenario, row, max_attempts, time_budget):
