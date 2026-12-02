@@ -112,11 +112,11 @@ QUOTA_DETAIL = ("The AI model refused the requests because its rate limit or quo
 
 
 def mostly_failed(result):
-    """True when the run ended unresolved and more than half of its checks failed: such a plan is not worth showing."""
+    """True when the run ended unresolved and at least half of its checks failed: such a plan is not worth showing."""
     if result.get("status") != "unresolved":
         return False
     checks = (result.get("report") or {}).get("checks", {})
-    return bool(checks) and sum(not passed for passed in checks.values()) * 2 > len(checks)
+    return bool(checks) and sum(not passed for passed in checks.values()) * 2 >= len(checks)
 
 
 def withhold_weak_plan(result):

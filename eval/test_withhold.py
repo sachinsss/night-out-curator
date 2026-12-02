@@ -20,8 +20,11 @@ class WithholdTests(unittest.TestCase):
         self.assertEqual(result["plan_withheld"], 2)
         self.assertEqual(result["claims"], [])
 
-    def test_half_failed_is_still_shown(self):
-        self.assertFalse(mostly_failed(run("unresolved", structure=True, budget=False, dietary=False, hours=False, travel=True, cuisine=True)))
+    def test_half_failed_is_withheld(self):
+        self.assertTrue(mostly_failed(run("unresolved", structure=True, budget=False, dietary=False, hours=False, travel=True, cuisine=True)))
+
+    def test_fewer_than_half_failed_is_shown(self):
+        self.assertFalse(mostly_failed(run("unresolved", structure=True, budget=False, dietary=False, hours=True, travel=True, cuisine=True)))
 
     def test_budget_alone_failing_is_shown(self):
         result = withhold_weak_plan(run("unresolved", structure=True, budget=False, dietary=True, hours=True, travel=True, cuisine=True))
