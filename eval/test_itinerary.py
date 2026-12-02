@@ -40,6 +40,15 @@ class ItineraryTests(unittest.TestCase):
         self.assertFalse(verify(self.plan, self.constraints)["checks"]["travel"])
 
 
+    def test_budget_counts_each_stop_per_person(self):
+        self.constraints["budget_pp"] = 40  # 18 + 7 + 15: one person's share of every stop
+        self.assertTrue(verify(self.plan, self.constraints)["checks"]["budget"])
+
+    def test_budget_fails_when_per_person_total_is_over(self):
+        self.constraints["budget_pp"] = 39
+        self.assertFalse(verify(self.plan, self.constraints)["checks"]["budget"])
+
+
 if __name__ == "__main__":
     unittest.main()
 
