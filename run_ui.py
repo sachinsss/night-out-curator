@@ -20,7 +20,7 @@ ROOT = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "src"))
 load_dotenv(ROOT / ".env")
 from multi_agent import MultiAgentRunner, merge_discoveries, safe_detail
-from explain import request_mismatches
+from explain import request_mismatches, withhold_weak_plan
 from discovery import AREAS, DiscoveryError, discover_venues, requested_cuisine
 from tools import search_venues
 from google_maps import PHOENIX, google_discovery
@@ -87,6 +87,7 @@ def run_request(payload, on_progress=None, cancel_event=None):
     runner = MultiAgentRunner(mock=request.mock, max_attempts=request.max_attempts, live_discovery=data_mode == "live")
     result = runner.run(scenario, on_progress=on_progress, cancel_event=cancel_event)
     result["display_source"] = "New run"
+    withhold_weak_plan(result)
     if cacheable:
         RESULT_CACHE.put(key, result)
     return result

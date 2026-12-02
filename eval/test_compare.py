@@ -291,12 +291,25 @@ class OrchestrationTests(unittest.TestCase):
         self.assertEqual(failed["score"], 0.0)
         self.assertTrue(any(row["scenario"] == "two" and row["system"] == "single_call" and "error" not in row for row in rows))
 
-    def test_rerunning_resumes_without_repeating_finished_work(self):
+    def test_rerunning_repeats_only_the_failed_work(self):
         self.run_all()
-        first_full, first_baseline = len(self.full_calls), len(self.baseline_calls)
+        self.assertEqual((self.full_calls, len(self.baseline_calls)), (["one", "two"], 4))
         rows = self.run_all()
-        self.assertEqual((len(self.full_calls), len(self.baseline_calls)), (first_full, first_baseline))
-        self.assertEqual(len(rows), 6)
+        # scenario "one" and the finished single_call run are not repeated; only the failed react run is tried again
+        # (its scenario needs the reference run again to supply the evidence)
+        self.assertEqual(self.full_calls, ["one", "two", "two"])
+        self.assertEqual(self.baseline_calls[4:], [("two", "react")])
+        self.assertEqual(len(rows), 7)  # the failed row stays in the file; load_rows keeps the latest per run
+        self.assertEqual(len(compare_live.load_rows(self.root / "rows.jsonl")), 6)
+
+    def test_a_clean_run_is_not_repeated_on_resume(self):
+        self.fake_baseline = lambda system, scenario, row, reference: (
+            self.baseline_calls.append((scenario["name"], system)) or row.update(status="candidate", presented=True, latency_seconds=1.0, cost_usd=0.01, **empty_score())
+            or ({"stops": [{"venue_id": "d"}]}, self.facts))
+        self.run_all()
+        first = (len(self.full_calls), len(self.baseline_calls))
+        self.run_all()
+        self.assertEqual((len(self.full_calls), len(self.baseline_calls)), first)
 
     def test_a_failed_full_run_marks_baselines_as_unrunnable_instead_of_crashing(self):
         def broken(scenario, row, max_attempts, time_budget):

@@ -95,6 +95,39 @@ IMPOSSIBLE = {
 }
 
 
+def rate_limit_failures(result):
+    """Number of model calls in a run that failed on the provider's rate limit or quota after the app's own retries."""
+    count = 0
+    for event in result.get("trace", []):
+        observation = event["observation"]
+        if event["node"] == "planner" and "RateLimit" in str(observation.get("error", "")):
+            count += 1
+        if event["node"] == "enrichment":
+            count += sum("RateLimit" in str(item.get("error", "")) for item in observation if isinstance(item, dict))
+    return count
+
+
+QUOTA_DETAIL = ("The AI model refused the requests because its rate limit or quota was reached, so no plan could be built. "
+                "This is not a problem with your request.")
+
+
+def mostly_failed(result):
+    """True when the run ended unresolved and more than half of its checks failed: such a plan is not worth showing."""
+    if result.get("status") != "unresolved":
+        return False
+    checks = (result.get("report") or {}).get("checks", {})
+    return bool(checks) and sum(not passed for passed in checks.values()) * 2 > len(checks)
+
+
+def withhold_weak_plan(result):
+    """UI-side only: drop the stops of a mostly failed plan so the page shows the reasons and no itinerary."""
+    if mostly_failed(result) and (result.get("plan") or {}).get("stops"):
+        result["plan_withheld"] = len(result["plan"]["stops"])
+        result["plan"] = {**result["plan"], "stops": [], "legs": []}
+        result["claims"], result["claim_summary"] = [], None
+    return result
+
+
 def explain_result(result):
     """Short plain-language account of a run: {"kind", "headline", "reasons", "next_steps"} or None when valid."""
     status = result.get("status")
@@ -112,6 +145,11 @@ def explain_result(result):
                 "reasons": [f"Model request failed ({error})." + (f" {detail}" if detail else "")],
                 "next_steps": ["Check the selected model's access, credentials and quota, then try again. Your outing limits were not assessed."]}
     reason = result.get("failure_reason")
+    if reason == "model_rate_limited":
+        return {"kind": "unavailable", "headline": "The AI model's rate limit or quota was reached, so no plan could be built.",
+                "reasons": [result.get("failure_detail") or QUOTA_DETAIL],
+                "next_steps": ["Wait a few minutes and try again.",
+                               "If it keeps happening, check the quota and billing of the model's API key."]}
     if reason in IMPOSSIBLE:
         headline, steps = IMPOSSIBLE[reason]
         detail = result.get("failure_detail")
@@ -126,6 +164,7 @@ def explain_result(result):
                 "reasons": [detail + " Budget, diet, hours, travel and cuisine could not all be assessed."],
                 "next_steps": ["Check the Places and Activity tabs for missing stop categories or venue evidence, then try again."]}
     failed = [CHECK_REASONS.get(name, name) for name, passed in checks.items() if not passed]
-    return {"kind": "unresolved", "headline": "No plan passed every check.",
+    headline = "Too many checks failed to show a plan." if mostly_failed(result) else "No plan passed every check."
+    return {"kind": "unresolved", "headline": headline,
             "reasons": [f"Not met: {item}." for item in failed] or ["The planner did not return a complete plan."],
             "next_steps": ["Relax a limit (budget, walking distance, start time) or change the area, then try again."]}
