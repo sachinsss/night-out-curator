@@ -24,7 +24,7 @@ Run from the repository root. On Windows PowerShell:
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-milestone2.txt
-if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+if (-not (Test-Path .env)) { Copy-Item .env.template .env }
 ```
 
 Edit `.env` in your editor using the configuration below. **Do not overwrite an
@@ -46,7 +46,7 @@ GEOAPIFY_KEY=YOUR_GEOAPIFY_API_KEY
 
 `us-east-2` is the region verified in this workspace. Use the region matching your
 credentials and model access; a region mismatch can appear as an invalid-key error.
-The example file's `us-east-1` setting is only a default, not a requirement.
+The template uses the verified region; change it to match your AWS account.
 
 If AWS issued an **access-key pair**, leave `AWS_BEARER_TOKEN_BEDROCK` blank and
 fill `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` instead. Temporary credentials
@@ -93,7 +93,7 @@ On macOS/Linux:
 ```bash
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements-milestone2.txt
-test -f .env || cp .env.example .env
+test -f .env || cp .env.template .env
 # Edit .env before starting the UI.
 .venv/bin/python run_ui.py --port 8765
 ```
@@ -104,7 +104,7 @@ The **Live provider** selector now supports Google Maps and Geoapify. A configur
 `GOOGLE_MAPS_API_KEY` selects Google by default after server restart. Your existing
 Maps demo key can be used for its supported test APIs; keep it separate from Gemini.
 Select an outing date so Google hours are evaluated at the requested local time.
-Google-source plans use Google walking routes; weather remains a bundled sample.
+Google-source plans use Google walking routes; weather uses Open-Meteo when the outing is within its forecast window, with an explicitly labelled sample fallback.
 
 Google price ranges and tiers are guidance, not exact meal quotes. A plan is
 **provisional** (shown as a tentative plan) when nothing is contradicted but some
@@ -167,14 +167,12 @@ and check outcomes. No user photos or reviews are requested with the demo key.
   to inspect venues and sources without LLM calls.
 4. Choose **Real LLM** and click **Plan evening**. Watch streamed stage progress;
   inspect Itinerary, Places, Activity and JSON, or download the displayed result.
-5. For deterministic no-LLM testing, choose **Mock** and **Fixture catalog**.
+5. Expand **Search and data options** for provider, mode, radius, atmosphere and transit controls. For deterministic no-LLM testing, choose **Mock**; this selects **Fixture catalog** automatically.
 
 The initial saved result, if present, may use old fixture data and is explicitly
 labeled. A high budget is a ceiling, not a premium-dining preference; explicitly
 request upscale dining when desired. Missing price, hours or dietary evidence can
-produce an **unresolved** plan. The browser has a three-minute response timeout;
-the graph checks a cooperative two-minute deadline between stages, not a hard
-interruption of an in-flight provider request.
+produce an **unresolved** plan. The browser has a three-minute planning timeout and a 95-second search timeout. Cancel signals cancellation to streamed planning. Stages and model waits share a two-minute planning deadline; native async calls are cancelled when possible. Already-submitted remote requests and blocking SDK operations may finish, but shared worker limits bound outstanding work.
 
 ### Optional Keys and Current Limits
 
@@ -208,7 +206,7 @@ Ollama requires a running local service and downloaded model rather than a hoste
 `TRANSITLAND_KEY` is optional for the legacy transit tool's live mode; it is not
 required for browsing venues or Haiku planning. Verified Valley Metro light-rail
 and Tempe Orbit journey planning are not implemented in the browser yet.
-Open-Meteo needs no key, but browser weather currently uses a bundled sample.
+Open-Meteo needs no key. Live runs fetch forecasts for supported dates; failures and dates outside the forecast window use a labelled sample that does not alter walking limits.
 Walking uses straight-line estimates, not verified walking routes. Current
 availability, party capacity, weekday-specific schedules, reservations and payments
 are not verified. Live listings are bounded provider results, not an exhaustive
@@ -415,7 +413,7 @@ and dependency pins should not be confused with the current prototype.
 ```powershell
 python -m venv .venv-baseline
 .\.venv-baseline\Scripts\python.exe -m pip install -r requirements.txt
-if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+if (-not (Test-Path .env)) { Copy-Item .env.template .env }
 ```
 
 Set exactly one LLM provider in `.env`:
@@ -495,3 +493,11 @@ TRANSITLAND_KEY=... python scripts/cache_samples.py   # refresh the weather + tr
 Venue data (c) OpenStreetMap contributors / Geoapify (ODbL). Transit data (c) Valley Metro
 (City of Phoenix Open Data) via Transitland. Weather by Open-Meteo. Keys are read from environment
 variables and are never committed.
+
+## Reliability and performance
+
+Browsing has its own bounded capacity and stays available from another tab during planning. Stream heartbeats detect disconnected clients and stop downstream planning. HTTP/API clients share deadline-aware waits. Native async model calls are used where supported; blocking SDK calls have bounded shared workers. Failed calls include timing and error-class diagnostics; provider-reported token usage can be unavailable for failed or abandoned requests.
+
+Live page extraction produces grounded menu-price estimates, never an exact verified per-person bill from an unquoted model number. Non-Google closing-hour extraction does not establish a dated opening schedule; those hours remain unverified. Fixture annotations remain available for deterministic evaluation. Alternative search examines at most 10,000 combinations in candidate order and honours cancellation; it may not find the global optimum.
+
+Maps load on demand. Activity details and JSON are formatted when opened, and venue filtering is debounced. Forecast caching expires unused entries and holds at most 128 entries. Runtime verification is in `src/itinerary.py` and `src/audit.py`; `eval/` retains compatibility imports and comparison tools.

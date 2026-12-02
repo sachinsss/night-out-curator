@@ -9,5 +9,10 @@ data/gtfs/
 CSE598_Capstone_Proposal_NightOutCurator.docx
 *.pdf
 
+# poster sources and Word drafts / lock files
+poster/
+reports/*.docx
+~$*
+
 # names of Google places for human raters: local only, never commit or share
 artifacts/private/

@@ -1,5 +1,7 @@
 """Hybrid LangGraph planner. Mock mode is a deterministic integration test, not an LLM."""
 import itertools
+import asyncio
+import inspect
 import io
 import json
 import ipaddress
@@ -12,8 +14,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FutureTimeout
+from concurrent.futures import Future
+from runtime import RunControl, RunCancelled, MODEL_WORKERS, EVIDENCE_WORKERS, WEATHER_WORKERS, active_control, network_timeout, check_active, read_response
 from html.parser import HTMLParser
 from typing import TypedDict
 
@@ -22,11 +24,11 @@ from datetime import datetime, timedelta
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
-from eval.evaluate import _haversine
-from eval.audit import audit_summary, claim_evidence
-from eval.itinerary import (apply_weather, CATEGORIES, estimate_price, WALK_M_PER_MIN, best_alternative, better_alternative_exists, dwell_hours, infeasible_reason,
+from catalog import GT, _haversine
+from audit import audit_summary, claim_evidence
+from itinerary import (apply_weather, CATEGORIES, estimate_price, WALK_M_PER_MIN, best_alternative, better_alternative_exists, dwell_hours, infeasible_reason,
                             plan_rank, price_fit, requested_types, tentative_assessment, uncertainty_cost, verify)
-from tools import DATA, search_venues, walk_route, transit, weather, live_weather
+from tools import search_venues, walk_route, transit, weather, live_weather
 from discovery import discover_venues
 from explain import rate_limit_failures, QUOTA_DETAIL, explain_result
 from google_maps import PHOENIX, google_best_leg, google_discovery
@@ -115,10 +117,12 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 class EvidenceStore:
     def __init__(self, live=False):
         self.live = live
-        records = json.loads((DATA / "venues.json").read_text())["venues"]
+        records = list(GT.values())
+        self.records = records
         self.pages = {record["website"]: record["website_content"] for record in records}
         self.allowed_urls = set(self.pages)
         self.cache = {}
+        self.url_locks = {}
 
     def register_sources(self, venues):
         if self.live:
@@ -136,10 +140,10 @@ class EvidenceStore:
         """One validated HTTPS GET that never follows redirects on its own; returns the HTML text."""
         self.validate_public_url(url)
         request = urllib.request.Request(url, headers={"User-Agent": "night-out-curator/0.2"})
-        with urllib.request.build_opener(NoRedirect).open(request, timeout=10) as response:
-            data = response.read(MAX_PAGE_BYTES)
+        with urllib.request.build_opener(NoRedirect).open(request, timeout=network_timeout(10)) as response:
+            data = read_response(response, MAX_PAGE_BYTES)
             if data[:5] == b"%PDF-":  # many venues publish the menu only as a PDF
-                return pdf_text(data + response.read(MAX_PDF_BYTES - len(data)))
+                return pdf_text(data + read_response(response, MAX_PDF_BYTES - len(data)))
             return data.decode("utf-8", errors="replace")
 
     def read_site_page(self, url):
@@ -151,6 +155,7 @@ class EvidenceStore:
             try:
                 return self.read_once(current)
             except urllib.error.HTTPError as error:
+                error.close()
                 location = error.headers.get("Location") if error.headers else None
                 if error.code not in {301, 302, 303, 307, 308} or not location:
                     raise
@@ -161,6 +166,16 @@ class EvidenceStore:
         raise ValueError("Too many redirects")
 
     def fetch_webpage(self, url):
+        lock = self.url_locks.setdefault(url, threading.Lock())
+        while not lock.acquire(timeout=.05):
+            check_active()
+        try:
+            check_active()
+            return self._fetch_webpage(url)
+        finally:
+            lock.release()
+
+    def _fetch_webpage(self, url):
         if url not in self.allowed_urls:
             raise ValueError("Only provider-linked venue URLs may be fetched")
         if url in self.cache:
@@ -190,9 +205,8 @@ class EvidenceStore:
         return result
 
     def web_search(self, venue_name):
-        records = json.loads((DATA / "venues.json").read_text())["venues"]
         return [{"url": record["website"], "source": "bundled_official_url_lookup_NOT_global_web_search"}
-                for record in records if record["name"].lower() == venue_name.lower()]
+                for record in self.records if record["name"].lower() == venue_name.lower()]
 
 
 def fixture_facts(page):
@@ -472,7 +486,8 @@ class MultiAgentRunner:
         self.progress_callback = None
         self.deadline = None
         self.time_budget_s = time_budget_s
-        self.enrichment_workers = int(os.getenv("ENRICHMENT_WORKERS", self.ENRICHMENT_WORKERS))
+        self.enrichment_workers = max(1, min(8, int(os.getenv("ENRICHMENT_WORKERS", self.ENRICHMENT_WORKERS))))
+        self.control = RunControl()
         self.usage_lock = threading.Lock()
         self.call_log = []
         self.node_seconds = {}
@@ -498,7 +513,8 @@ class MultiAgentRunner:
         def run_node(state):
             began = time.perf_counter()
             try:
-                return function(state)
+                self.check_active()
+                return self.control.call(function, state)
             finally:
                 with self.usage_lock:
                     self.node_seconds[name] = round(self.node_seconds.get(name, 0.0) + time.perf_counter() - began, 3)
@@ -507,9 +523,12 @@ class MultiAgentRunner:
     def event(self, state, node, observation):
         return state.get("trace", []) + [{"node": node, "observation": observation}]
 
+    def check_active(self):
+        self.control.deadline = self.deadline
+        self.control.check()
+
     def progress(self, node, detail):
-        if self.deadline is not None and time.monotonic() > self.deadline:
-            raise TimeoutError("Planning time budget exhausted")
+        self.check_active()
         if self.progress_callback:
             with self.progress_lock:
                 self.progress_callback({"type": "progress", "node": node, "detail": detail})
@@ -524,20 +543,29 @@ class MultiAgentRunner:
             "RateLimit" in cls.__name__ for cls in type(error).__mro__)
 
     def invoke_bounded(self, structured, messages):
-        """One model call that cannot outlive the planning budget, whatever the client's own retries do."""
-        if self.deadline is None:
+        """Use native async clients when available; bound synchronous SDK fallbacks."""
+        self.check_active()
+        token = active_control.set(self.control)
+        def invoke():
+            async_method = getattr(structured, "ainvoke", None)
+            if inspect.iscoroutinefunction(async_method):
+                async def request():
+                    task = asyncio.create_task(async_method(messages))
+                    try:
+                        while not task.done():
+                            self.control.check()
+                            await asyncio.wait({task}, timeout=self.control.timeout(.05))
+                        return await task
+                    finally:
+                        if not task.done():
+                            task.cancel()
+                            await asyncio.gather(task, return_exceptions=True)
+                return asyncio.run(request())
             return structured.invoke(messages)
-        remaining = self.deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("Planning time budget exhausted")
-        pool = ThreadPoolExecutor(max_workers=1)
-        future = pool.submit(structured.invoke, messages)
         try:
-            return future.result(timeout=remaining)
-        except FutureTimeout:
-            raise TimeoutError("Planning time budget exhausted") from None
+            return self.control.wait(MODEL_WORKERS.submit(invoke))
         finally:
-            pool.shutdown(wait=False, cancel_futures=True)
+            active_control.reset(token)
 
     def invoke_with_backoff(self, structured, messages):
         """Invoke the model, waiting out provider rate limits (RPM caps) while the planning budget allows."""
@@ -551,29 +579,36 @@ class MultiAgentRunner:
                 pause = self.RATE_LIMIT_BACKOFF_S[retries] + random.uniform(0, 1)
                 if self.deadline is not None and time.monotonic() + pause > self.deadline:
                     raise
-                time.sleep(pause)
+                if self.control.cancelled.wait(pause):
+                    raise RunCancelled("Planning cancelled")
+                self.check_active()
                 retries += 1
 
     def call_model(self, schema, instruction, payload):
         with self.usage_lock:
             self.usage["llm_calls"] += 1
         began = time.perf_counter()
-        result, retries = self.invoke_with_backoff(self.llm.with_structured_output(schema, include_raw=True),
-                                                   [("system", instruction), ("user", json.dumps(payload))])
-        seconds = time.perf_counter() - began
-        raw = result["raw"]
-        usage = getattr(raw, "usage_metadata", None) or {}
-        reasoning = (usage.get("output_token_details") or {}).get("reasoning", 0)
-        with self.usage_lock:
-            self.usage["input_tokens"] += usage.get("input_tokens", 0)
-            self.usage["output_tokens"] += usage.get("output_tokens", 0)
-            self.call_log.append({"step": schema.__name__, "seconds": round(seconds, 2),
-                                  "input_tokens": usage.get("input_tokens", 0),
-                                  "output_tokens": usage.get("output_tokens", 0), "reasoning_tokens": reasoning,
-                                  "rate_limit_retries": retries})
-        if result["parsed"] is None:
-            raise ValueError("Model output failed structured validation")
-        return result["parsed"].model_dump()
+        retries = 0
+        usage = {}
+        error_name = None
+        try:
+            result, retries = self.invoke_with_backoff(self.llm.with_structured_output(schema, include_raw=True),
+                                                       [("system", instruction), ("user", json.dumps(payload))])
+            usage = getattr(result["raw"], "usage_metadata", None) or {}
+            if result["parsed"] is None:
+                raise ValueError("Model output failed structured validation")
+            return result["parsed"].model_dump()
+        except BaseException as error:
+            error_name = type(error).__name__
+            raise
+        finally:
+            with self.usage_lock:
+                self.usage["input_tokens"] += usage.get("input_tokens", 0)
+                self.usage["output_tokens"] += usage.get("output_tokens", 0)
+                self.call_log.append({"step": schema.__name__, "seconds": round(time.perf_counter() - began, 2),
+                                      "input_tokens": usage.get("input_tokens", 0), "output_tokens": usage.get("output_tokens", 0),
+                                      "reasoning_tokens": (usage.get("output_token_details") or {}).get("reasoning", 0),
+                                      "rate_limit_retries": retries, **({"error": error_name} if error_name else {})})
 
     def discovery(self, state):
         self.progress("Discovery", "Searching venue listings")
@@ -623,8 +658,10 @@ class MultiAgentRunner:
                                                                            budget_share(state["scenario"]["constraints"]))
                                                             for venue in state["candidates"]]})
                 selected_ids = complete_shortlist(selection["venue_ids"], state["candidates"], state["scenario"]["constraints"])
+            except (TimeoutError, RunCancelled):
+                raise
             except Exception as error:
-                selected_ids = set()
+                selected_ids = complete_shortlist([], state["candidates"], state["scenario"]["constraints"])
                 events.append({"error": "ShortlistUnavailable", "reason": type(error).__name__,
                                "detail": safe_detail(error), "note": "venue facts remain unverified"})
         constraints = state["scenario"]["constraints"]
@@ -632,11 +669,7 @@ class MultiAgentRunner:
             selected_ids = selected_ids | self.screen_for_diet(state["candidates"], selected_ids, constraints)
         venues = [venue for venue in state["candidates"] if selected_ids is None or venue["id"] in selected_ids]
         if venues:
-            pool = ThreadPoolExecutor(max_workers=max(1, min(self.enrichment_workers, len(venues))))
-            try:
-                outcomes = [future.result() for future in [pool.submit(self.enrich_venue, state, venue) for venue in venues]]
-            finally:
-                pool.shutdown(wait=False, cancel_futures=True)
+            outcomes = self.map_evidence(lambda venue: self.enrich_venue(state, venue), venues)
             for venue, (record, event) in zip(venues, outcomes):
                 facts[venue["id"]] = record
                 events.append(event)
@@ -644,6 +677,24 @@ class MultiAgentRunner:
             shortlisted = {venue_id: venue for venue_id, venue in facts.items() if venue_id in selected_ids}
             facts = shortlisted or facts
         return {"facts": facts, "trace": self.event(state, "enrichment", events)}
+
+    def map_evidence(self, function, values):
+        """Keep per-run fan-out small and bound evidence workers across cancelled runs."""
+        token = active_control.set(self.control)
+        outcomes = []
+        futures = []
+        try:
+            for offset in range(0, len(values), self.enrichment_workers):
+                self.check_active()
+                futures = []
+                for value in values[offset:offset + self.enrichment_workers]:
+                    futures.append(EVIDENCE_WORKERS.submit(function, value))
+                outcomes.extend(self.control.wait(future) for future in futures)
+            return outcomes
+        finally:
+            for future in futures:
+                future.cancel()
+            active_control.reset(token)
 
     def screen_for_diet(self, candidates, selected_ids, constraints, extra=12, keep=4):
         """Fetch the pages of more candidates (no model calls) and keep those that mention a vegan diet at all.
@@ -661,12 +712,8 @@ class MultiAgentRunner:
 
         if not chosen:
             return set()
-        pool = ThreadPoolExecutor(max_workers=max(1, min(self.enrichment_workers, len(chosen))))
-        try:
-            flags = list(pool.map(mentions_vegan, chosen))
-        finally:
-            pool.shutdown(wait=False, cancel_futures=True)
-        return {venue["id"] for venue, hit in zip(chosen, flags) if hit}
+        flags = self.map_evidence(mentions_vegan, chosen)
+        return set([venue["id"] for venue, hit in zip(chosen, flags) if hit][:keep])
 
     def enrich_venue(self, state, venue):
         """Evidence check for one venue; returns (facts_record, trace_event). Safe to run in a worker thread."""
@@ -706,6 +753,10 @@ class MultiAgentRunner:
             if ungrounded:
                 extracted = {**extracted, "vegan": None, "vegan_quote": None}
             extracted = ground_menu_prices(extracted, page["text"])
+            if page["source"] == "live_approved_venue_page":
+                # A single extracted number cannot establish a bill or a weekday schedule.
+                extracted.pop("price_per_person", None)
+                extracted.pop("close_hour", None)
             record = {**venue, **{key: value for key, value in extracted.items() if value is not None and value != []},
                       "evidence": {"source": page["source"], "url": page["url"]}}
             estimate = estimate_price(record)
@@ -770,17 +821,27 @@ class MultiAgentRunner:
                                        "Prefer venues with fits_budget_share true so the guidance totals stay within budget_pp, "
                                        "and prefer venues with verified vegan evidence. "
                                        "If open_issues are listed, choose a different combination that resolves them when one exists. "
-                                       "Do not repeat rejected itineraries. Return empty stops if unresolved.",
+                                       "Do not repeat rejected itineraries. Return a complete proposal when each stop has candidates, "
+                                       "even if some facts remain unverified; the critic will flag those. "
+                                       "Return empty stops only when no combination can be proposed.",
                                        {"scenario": state["scenario"],
                                         "venues": {vid: {**planner_view(venue), "fits_budget_share": price_fit(venue, budget_share(constraints))}
                                                    for vid, venue in state["facts"].items()},
                                         "open_issues": [item["note"] for item in state.get("uncertain", [])],
                                         "rejected": state.get("rejected", []), "weather": state["weather"],
                                         "failed_checks": state.get("report", {}).get("checks", {})})
+        except RunCancelled:
+            raise
         except Exception as error:
+            self.check_active()
             plan = {"stops": [], "reasoning": f"Planner error: {type(error).__name__}", "error": type(error).__name__,
                     "detail": safe_detail(error)}
         plan = self.repair_repeat(plan, state, constraints)
+        if not self.mock and not plan.get("error") and not verify(plan, constraints, state["facts"])["checks"]["structure"]:
+            alternative = best_alternative(state["facts"], constraints, state.get("rejected", []), allow_unverified=True)
+            if alternative:
+                plan = {**plan, "stops": [{"venue_id": vid} for vid in alternative[1]], "repaired": True,
+                        "reasoning": "Recovered an incomplete model proposal using discovered venues. All constraints still require critic checks."}
         if state["scenario"].get("inject_bad_plan") and state.get("attempts", 0) == 0:
             plan = {"stops": [{"venue_id": "snooze"}], "reasoning": "Injected invalid proposal"}
         return {"plan": plan, "attempts": state.get("attempts", 0) + 1,
@@ -817,6 +878,7 @@ class MultiAgentRunner:
         allow_transit = constraints.get("allow_transit", True)
         arrival = constraints["target_hour"]  # hour of day; each leg departs after the time spent at the stop
         for index, (origin_stop, destination_stop) in enumerate(zip(stops, stops[1:])):
+            self.check_active()
             leaving = arrival + dwell_hours(constraints)
             origin = facts.get(origin_stop["venue_id"])
             destination = facts.get(destination_stop["venue_id"])
@@ -892,9 +954,11 @@ class MultiAgentRunner:
                     or state.get("failure_reason") or state["attempts"] >= self.max_attempts)
         return "done" if finished else "retry"
 
-    def run(self, scenario, on_progress=None):
+    def run(self, scenario, on_progress=None, cancel_event=None):
         self.progress_callback = on_progress
         self.deadline = time.monotonic() + self.time_budget_s
+        self.control = RunControl(self.deadline, cancel_event)
+        self.usage = {"llm_calls": 0, "input_tokens": 0, "output_tokens": 0}
         self.call_log, self.node_seconds = [], {}
         constraints = scenario["constraints"]
         kinds = requested_types(constraints)
@@ -902,11 +966,17 @@ class MultiAgentRunner:
             raise ValueError("Pilot supports 1-4 explicitly requested supported stop types")
         started = time.perf_counter()
         # fetch the forecast in the background while venues are searched and checked; the weather step only collects it
-        forecast_pool, self.weather_job = None, None
+        self.weather_job = None
         area = constraints.get("area") or {}
         if self.live_discovery and constraints.get("outing_date") and area.get("lat") is not None and area.get("lon") is not None:
-            forecast_pool = ThreadPoolExecutor(max_workers=1)
-            self.weather_job = forecast_pool.submit(live_weather, constraints["outing_date"], constraints["target_hour"], area["lat"], area["lon"])
+            token = active_control.set(self.control)
+            try:
+                self.weather_job = WEATHER_WORKERS.submit(live_weather, constraints["outing_date"], constraints["target_hour"], area["lat"], area["lon"], blocking=False)
+            except RuntimeError:
+                self.weather_job = Future()
+                self.weather_job.set_exception(RuntimeError("Forecast workers busy"))
+            finally:
+                active_control.reset(token)
         state = {"scenario": scenario, "attempts": 0, "trace": [], "rejected": []}
         out_of_time = False
         try:
@@ -916,9 +986,10 @@ class MultiAgentRunner:
             if time.monotonic() <= self.deadline:
                 raise  # an ordinary provider timeout, not the planning budget
             out_of_time = True
-        if forecast_pool is not None:
-            forecast_pool.shutdown(wait=False)
-        self.weather_job = None
+        finally:
+            if self.weather_job is not None:
+                self.weather_job.cancel()
+            self.weather_job = None
         result = dict(state)
         best = result.get("best")
         if best and best["rank"] > plan_rank(result.get("status"), uncertainty_cost(result.get("uncertain", []))):
@@ -999,7 +1070,8 @@ def deterministic_plan(facts, constraints, rejected=None, greedy=False):
         allowed = {"restaurant"} if kind == "dinner" else {"bar", "cafe", "dessert"} if kind == "after" else {kind}
         groups.append([venue for venue in facts.values() if venue["category"] in allowed])
     options = []
-    for combination in itertools.product(*groups):
+    for combination in itertools.islice(itertools.product(*groups), 10000):
+        check_active()
         ids = [venue["id"] for venue in combination]
         if len(set(ids)) != len(ids) or ids in (rejected or []):
             continue

@@ -43,6 +43,12 @@ class DiscoveryTests(unittest.TestCase):
             with self.assertRaises(DiscoveryError):
                 discover_venues(["dinner"], 33.4255, -111.94)
 
+    def test_empty_osm_result_returns_empty_list(self):
+        with patch("discovery.request_json", return_value={"elements": []}):
+            result = discover_venues(["dinner"], 33.4255, -111.94)
+        self.assertEqual(result["venues"], [])
+        self.assertEqual(result["returned_count"], 0)
+
     def test_outside_region_rejected(self):
         with self.assertRaises(ValueError):
             discover_venues(["dinner"], 0, 0)

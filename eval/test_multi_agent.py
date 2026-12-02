@@ -976,9 +976,9 @@ class BackoffTests(unittest.TestCase):
 
     def test_rate_limit_is_waited_out_and_logged(self):
         runner = self.runner(2)
-        with patch.object(time, "sleep") as sleep:
+        with patch.object(runner.control.cancelled, "wait", return_value=False) as wait:
             self.assertEqual(runner.call_model(Shortlist, "x", {}), {"venue_ids": ["a"]})
-        pauses = [call.args[0] for call in sleep.call_args_list if call.args[0] >= 1]  # ignore the fake model's own 10 ms nap
+        pauses = [call.args[0] for call in wait.call_args_list]
         self.assertEqual(len(pauses), 2)
         self.assertTrue(5 <= pauses[0] <= 6 and 15 <= pauses[1] <= 16)
         self.assertEqual(runner.call_log[0]["rate_limit_retries"], 2)
@@ -986,18 +986,18 @@ class BackoffTests(unittest.TestCase):
 
     def test_gives_up_after_the_backoff_schedule(self):
         runner = self.runner(3)
-        with patch.object(time, "sleep") as sleep:
+        with patch.object(runner.control.cancelled, "wait", return_value=False) as wait:
             with self.assertRaises(GoogleRateLimitError):
                 runner.call_model(Shortlist, "x", {})
-        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(wait.call_count, 2)
 
     def test_never_sleeps_past_the_planning_deadline(self):
         runner = self.runner(1)
         runner.deadline = time.monotonic() + 1
-        with patch.object(time, "sleep") as sleep:
+        with patch.object(runner.control.cancelled, "wait", return_value=False) as wait:
             with self.assertRaises(GoogleRateLimitError):
                 runner.call_model(Shortlist, "x", {})
-        sleep.assert_not_called()
+        wait.assert_not_called()
 
     def test_other_errors_are_not_retried(self):
         runner = self.runner(1, ValueError("bad schema"))
@@ -1116,8 +1116,9 @@ class FailureVisibilityTests(unittest.TestCase):
         self.assertEqual(failure["reason"], "ValueError")
         self.assertIn("thinking_level", failure["detail"])
         self.assertNotIn("AQ.Ab8RN6", failure["detail"])
-        self.assertEqual(diagnostics["enrichment"]["venues_checked"], 0)
-        self.assertEqual(diagnostics["enrichment"]["errors"], {"ShortlistUnavailable": 1})
+        # A failed shortlist falls back to the full candidate list, so the venue is still checked (here: no approved page).
+        self.assertEqual(diagnostics["enrichment"]["venues_checked"], 1)
+        self.assertEqual(diagnostics["enrichment"]["errors"]["ShortlistUnavailable"], 1)
 
     def test_no_shortlist_error_when_the_shortlist_works(self):
         diagnostics = MultiAgentRunner.diagnostics({"trace": [{"node": "enrichment", "observation": [

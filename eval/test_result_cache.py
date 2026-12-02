@@ -87,7 +87,7 @@ class RunRequestTests(unittest.TestCase):
             def __init__(self, **kwargs):
                 outer.runs.append(kwargs)
 
-            def run(self, scenario, on_progress=None):
+            def run(self, scenario, on_progress=None, **_):
                 return {"status": outer.status, "plan": {"stops": []}}
 
         self.status = "valid"

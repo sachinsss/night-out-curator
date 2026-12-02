@@ -6,10 +6,8 @@
   <title>Night-Out Curator</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/theme.css">
-  <script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script defer src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
   <script defer src="/app.js"></script>
 </head>
@@ -25,7 +23,15 @@
       <form id="plan-form">
         <label for="request">Your outing</label>
         <textarea id="request" maxlength="2000" required>Plan a chill night near ASU Tempe for four friends. Vegan-friendly dinner, then dessert around 7pm.</textarea>
-        <div hidden><label for="venue-provider">Live provider</label><select id="venue-provider"><option value="google" selected>Google Maps</option></select><label><input type="radio" name="mode" value="real" checked></label><label><input type="radio" name="mode" value="mock"></label><select id="data-mode"><option value="live" selected>Live</option><option value="fixture">Fixture</option></select><select id="search-radius"><option value="5000" selected>5 km</option></select><select id="candidate-limit"><option value="60" selected>60</option></select><select id="mood"><option value="" selected></option></select><input id="transit" type="checkbox" checked><span id="area-summary"></span></div>
+        <details class="search-options"><summary>Search and data options</summary>
+          <label for="venue-provider">Live provider</label><select id="venue-provider"><option value="google">Google Maps</option><option value="geoapify" selected>Geoapify / OpenStreetMap</option></select>
+          <div class="mode-group"><label><input type="radio" name="mode" value="real" checked> Real LLM</label><label><input type="radio" name="mode" value="mock"> Mock (no LLM calls)</label></div>
+          <label for="data-mode">Venue data</label><select id="data-mode"><option value="live" selected>Live listings</option><option value="fixture">Fixture catalog</option></select>
+          <label for="search-radius">Search radius</label><select id="search-radius"><option value="2000">2 km</option><option value="5000" selected>5 km</option><option value="12000">12 km</option><option value="30000">30 km</option></select>
+          <label for="candidate-limit">Candidate limit per search centre</label><select id="candidate-limit"><option value="20">20</option><option value="60" selected>60</option><option value="120">120</option></select>
+          <label for="mood">Atmosphere</label><select id="mood"><option value="" selected>Any</option><option value="chill">Chill</option><option value="lively">Lively</option><option value="quiet">Quiet</option><option value="casual">Casual</option><option value="romantic">Romantic</option></select>
+          <label class="toggle-row" for="transit"><span>Allow transit</span><input id="transit" type="checkbox" checked></label><span id="area-summary"></span>
+        </details>
         <div class="field-row">
           <div><label for="outing-date">Date</label><input id="outing-date" type="date" required></div>
           <div><label for="hour">Start time</label><select id="hour"></select></div>
@@ -50,7 +56,7 @@
     <section class="results">
       <div class="result-header"><div><span class="eyebrow">YOUR NIGHT OUT</span><h2 id="result-title">The itinerary</h2></div><span id="run-status" class="run-status">Ready</span></div>
       <div id="error-banner" class="error-banner" role="alert" hidden></div>
-      <div id="loading" class="loading" role="status" hidden><span class="spinner"></span><div><strong id="stage-title">Running the planner</strong><span id="elapsed">0 seconds elapsed</span></div></div>
+      <div id="loading" class="loading" role="status" hidden><button id="cancel-run" type="button" class="icon-button" aria-label="Cancel request" title="Cancel request"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18"/></svg></button><span class="spinner"></span><div><strong id="stage-title">Running the planner</strong><span id="elapsed">0 seconds elapsed</span></div></div>
       <div id="summary" class="summary" hidden></div>
       <div class="tabs" role="tablist" aria-label="Result views"><button id="tab-plan" role="tab" aria-selected="true" aria-controls="view-plan" data-view="plan"><i data-lucide="route"></i> Itinerary</button><button id="tab-venues" role="tab" aria-selected="false" aria-controls="view-venues" data-view="venues"><i data-lucide="map-pin"></i> Places</button><button id="tab-activity" role="tab" aria-selected="false" aria-controls="view-activity" data-view="activity"><i data-lucide="workflow"></i> Activity <span id="event-count"></span></button><button id="tab-json" role="tab" aria-selected="false" aria-controls="view-json" data-view="json"><i data-lucide="braces"></i> JSON</button><button id="download" class="icon-button download" title="Download result JSON" aria-label="Download result JSON" disabled><i data-lucide="download"></i></button></div>
       <div id="view-plan" class="view plan-view" role="tabpanel" aria-labelledby="tab-plan">
