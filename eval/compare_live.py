@@ -75,10 +75,33 @@ def dollars(usage):
     return estimate_cost(usage) or 0.0
 
 
+HARNESS_RATE_LIMIT_BACKOFF_S = (5, 15, 30, 60)   # longer than the app's own, because a comparison makes many calls in a row
+
+
+class ProviderRateLimit(RuntimeError):
+    """A model call kept failing on the provider's rate limit, so the run measures the quota, not the system."""
+
+
+def rate_limit_failures(result):
+    """Number of model calls in a finished full run that failed on the provider's rate limit after the app's own retries."""
+    count = 0
+    for event in result.get("trace", []):
+        observation = event["observation"]
+        if event["node"] == "planner" and "RateLimit" in str(observation.get("error", "")):
+            count += 1
+        if event["node"] == "enrichment":
+            count += sum("RateLimit" in str(item.get("error", "")) for item in observation if isinstance(item, dict))
+    return count
+
+
 def run_full(scenario, row, max_attempts, time_budget):
     from multi_agent import MultiAgentRunner
     runner = MultiAgentRunner(False, True, max_attempts, True, time_budget_s=time_budget)
+    runner.RATE_LIMIT_BACKOFF_S = HARNESS_RATE_LIMIT_BACKOFF_S
     result = runner.run(scenario)
+    failures = rate_limit_failures(result)
+    if failures:
+        raise ProviderRateLimit(f"{failures} model call(s) failed on the provider rate limit; this run is not a measurement. Re-run later.")
     metrics = result["metrics"]
     plan = result["plan"]
     presented = bool(plan.get("stops")) and result["status"] != "unresolved"
@@ -101,6 +124,7 @@ def run_baseline(system, scenario, row, reference):
     weather = reference.get("weather", {})
     scoring_facts = {**{venue["id"]: venue for venue in candidates}, **facts}
     runner = MultiAgentRunner(False, True, 1, True)
+    runner.RATE_LIMIT_BACKOFF_S = HARNESS_RATE_LIMIT_BACKOFF_S
     began = time.perf_counter()
     if system == "listing_only":
         plan = baselines.listing_only(runner, scenario, candidates, weather)
@@ -194,6 +218,8 @@ def run_all(args):
             for system in systems:
                 if system == "full" or (scenario["name"], system, repeat) in finished:
                     continue
+                if getattr(args, "pause", 0):
+                    time.sleep(args.pause)
                 print(f"[{scenario['name']} #{repeat}] {system} ...", flush=True)
                 row = base_row(scenario, system, repeat)
                 if reference is None:
@@ -415,6 +441,7 @@ def main():
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--repeats", type=int, default=3, help="runs per scenario and system (LLM output varies between runs)")
     parser.add_argument("--date", default="", help="outing date YYYY-MM-DD (default: next Friday)")
+    parser.add_argument("--pause", type=float, default=0, help="seconds to wait before each baseline run, to stay under a provider rate limit")
     parser.add_argument("--max-attempts", type=int, default=3)
     parser.add_argument("--time-budget", type=float, default=120)
     parser.add_argument("--output", default="artifacts/compare_live.jsonl")

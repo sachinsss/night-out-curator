@@ -76,3 +76,47 @@ class ResumeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RateLimitDetectionTests(unittest.TestCase):
+    def test_planner_and_enrichment_rate_limits_are_counted(self):
+        from eval.compare_live import rate_limit_failures
+        trace = [{"node": "enrichment", "observation": [{"venue_id": "a", "error": "GoogleRateLimitError"}, {"venue_id": "b", "facts": {}}]},
+                 {"node": "planner", "observation": {"stops": [], "error": "GoogleRateLimitError"}},
+                 {"node": "planner", "observation": {"stops": [], "error": "ValueError"}}]
+        self.assertEqual(rate_limit_failures({"trace": trace}), 2)
+
+    def test_clean_run_has_none(self):
+        from eval.compare_live import rate_limit_failures
+        self.assertEqual(rate_limit_failures({"trace": [{"node": "planner", "observation": {"stops": [{"venue_id": "a"}]}}]}), 0)
+
+    def test_run_full_refuses_to_report_a_quota_run_as_a_result(self):
+        from unittest.mock import MagicMock
+        from eval import compare_live
+        runner = MagicMock()
+        runner.run.return_value = {"trace": [{"node": "planner", "observation": {"error": "GoogleRateLimitError"}}]}
+        with patch("multi_agent.MultiAgentRunner", return_value=runner):
+            with self.assertRaises(compare_live.ProviderRateLimit):
+                compare_live.run_full({"name": "x", "constraints": {}}, {}, 3, 120)
+        self.assertEqual(runner.RATE_LIMIT_BACKOFF_S, compare_live.HARNESS_RATE_LIMIT_BACKOFF_S)
+
+    def test_rows_from_a_quota_run_failure_are_retried_on_resume(self):
+        path = ResumeTests.write(self, [{"scenario": "a", "system": "full", "repeat": 0, "error": "ProviderRateLimit"}])
+        self.assertEqual(done_keys(path), set())
+
+
+class CleanupScriptTests(unittest.TestCase):
+    def test_degraded_runs_and_their_baselines_are_dropped_together(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("drop", ROOT / "scripts" / "drop_degraded_rows.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        rows = [{"scenario": "ok", "repeat": 0, "system": "full", "presented": True, "cost_usd": 0.05},
+                {"scenario": "ok", "repeat": 0, "system": "react", "presented": True, "cost_usd": 0.02},
+                {"scenario": "bad", "repeat": 1, "system": "full", "presented": False, "cost_usd": 0.0},
+                {"scenario": "bad", "repeat": 1, "system": "react", "presented": True, "cost_usd": 0.02},
+                {"scenario": "ok", "repeat": 1, "system": "react", "error": "GoogleRateLimitError", "cost_usd": 0.0},
+                {"scenario": "real", "repeat": 0, "system": "full", "presented": False, "cost_usd": 0.027}]
+        kept, dropped = module.clean(rows)
+        self.assertEqual([(r["scenario"], r["system"]) for r in kept], [("ok", "full"), ("ok", "react"), ("real", "full")])
+        self.assertEqual(len(dropped), 3)
