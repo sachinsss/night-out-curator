@@ -21,8 +21,10 @@ from explain import request_mismatches
 from discovery import AREAS, DiscoveryError, discover_venues, requested_cuisine
 from tools import search_venues
 from google_maps import PHOENIX, google_discovery
+from result_cache import ResultCache
 
 RUN_LOCK = threading.Lock()
+RESULT_CACHE = ResultCache(int(os.getenv("RESULT_CACHE_TTL_S", "900")))
 
 
 class UIRequest(BaseModel):
@@ -49,6 +51,13 @@ class UIRequest(BaseModel):
 def run_request(payload, on_progress=None):
     request = UIRequest.model_validate(payload)
     values = request.model_dump(mode="json")
+    key = ResultCache.key({**values, "text": request.request}, f"{os.getenv('LLM_PROVIDER', '')}/{os.getenv('LLM_MODEL', '')}")
+    cacheable = request.data_mode == "live" and not request.mock and not ResultCache.outing_is_soon(
+        request.outing_date, request.target_hour, datetime.now(PHOENIX))
+    if cacheable and not payload.get("fresh"):
+        saved = RESULT_CACHE.get(key)
+        if saved:
+            return saved
     data_mode = values.pop("data_mode")
     area = AREAS[values.pop("search_area")]
     text = values.pop("request")
@@ -61,6 +70,8 @@ def run_request(payload, on_progress=None):
     if result.get("failure_reason") == "time_budget_exhausted":
         raise TimeoutError(result["failure_detail"])
     result["display_source"] = "New run"
+    if cacheable:
+        RESULT_CACHE.put(key, result)
     return result
 
 

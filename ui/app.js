@@ -107,7 +107,7 @@ byId('request').addEventListener('input', () => { const t = byId('request').valu
 if (/\bvegan\b/i.test(byId('request').value)) byId('vegan').checked = true;
 
 function formPayload() {
-  return {confirm_mismatch:confirmMismatch,request:byId('request').value,cuisine:byId('cuisine').value,venue_provider:byId('venue-provider').value,outing_date:byId('outing-date').value,stop_types:[...requestedStops],budget_pp:Number(byId('budget').value),party_size:Number(byId('party').value),target_hour:Number(byId('hour').value),max_walk_m:Number(byId('walk').value),allow_transit:byId('transit').checked,mood:byId('mood').value,vegan_required:byId('vegan').checked,mock:document.querySelector('input[name=mode]:checked').value === 'mock',max_attempts:Number(byId('attempts').value),data_mode:byId('data-mode').value,search_area:byId('search-area').value,radius_m:Number(byId('search-radius').value),candidate_limit:Number(byId('candidate-limit').value)};
+  return {confirm_mismatch:confirmMismatch,request:byId('request').value,cuisine:byId('cuisine').value,venue_provider:byId('venue-provider').value,outing_date:byId('outing-date').value,stop_types:[...requestedStops],budget_pp:Number(byId('budget').value),party_size:Number(byId('party').value),target_hour:Number(byId('hour').value),max_walk_m:Number(byId('walk').value),allow_transit:byId('transit').checked,mood:byId('mood').value,vegan_required:byId('vegan').checked,fresh:byId('fresh').checked,mock:document.querySelector('input[name=mode]:checked').value === 'mock',max_attempts:Number(byId('attempts').value),data_mode:byId('data-mode').value,search_area:byId('search-area').value,radius_m:Number(byId('search-radius').value),candidate_limit:Number(byId('candidate-limit').value)};
 }
 
 async function readRunResponse(response) {
@@ -205,7 +205,7 @@ function renderResult(result) {
   const stops = result.plan?.stops || [];
   const live = result.data_mode === 'live';
   byId('result-title').textContent = valid || provisional ? `${provisional ? 'Tentative evening' : 'An evening'} in ${result.scenario?.constraints?.area?.name || 'Tempe'}.` : 'No verified itinerary.';
-  byId('run-status').textContent = `${result.display_source || 'Run'} / ${live ? 'Live data' : 'Fixtures'} / ${metrics.mode === 'llm' ? 'Real LLM' : 'Mock'}`;
+  byId('run-status').textContent = `${result.display_source || 'Run'}${result.cache_age_s == null ? '' : ` (${Math.max(1, Math.round(result.cache_age_s / 60))} min old)`} / ${live ? 'Live data' : 'Fixtures'} / ${metrics.mode === 'llm' ? 'Real LLM' : 'Mock'}`;
   byId('run-status').className = `run-status ${valid ? 'success' : ''}`;
   const total = result.report?.details?.total_pp;
   const estimatedRange = result.report?.details?.estimated_range_pp;
