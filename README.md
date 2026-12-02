@@ -328,10 +328,10 @@ on purpose (one tool-using agent), so the full multi-agent project can measurabl
 
 These commands measure the system against the milestone targets. Run them from the repository root inside the
 project virtual environment, with the model and Google keys in `.env`. They call live services, so expect real
-model and Google costs (a full run of 13 scenarios and 4 systems is roughly a few dollars and 20 to 40 minutes).
+model and Google costs (a full run of 13 scenarios, 4 systems and 3 repeats is 156 runs; run one scenario first to measure the real cost and time).
 
 ```bash
-python3 eval/compare_live.py                  # 13 live scenarios x 4 systems, resumable
+python3 eval/compare_live.py                  # 13 live scenarios x 4 systems x 3 repeats, resumable
 python3 eval/compare_live.py --only vegan_dinner_after --repeats 3   # a single scenario, repeated
 python3 eval/compare_live.py --summarize-only # rebuild the tables from finished rows
 python3 scripts/make_rating_sheet.py          # blinded sheet for human raters
@@ -344,9 +344,15 @@ python3 scripts/make_report.py                # writes reports/results.md from m
 Systems compared (same model, same discovered venues, same referee):
 `full` is this system; `single_call` is its planner prompt run once over the same evidence, with no Critic loop,
 retries or repairs; `react` is a tool-using agent (list venues, read a venue page, weather) in one free-form pass;
-`listing_only` is one model call over the Google listings alone. The scenario set is `eval/live_scenarios.json`
-(vegan and non-vegan, 1 to 3 stops, several areas and budgets, plus two impossible requests that should be declined).
-The outing date defaults to the next Friday (`--date` overrides it).
+`listing_only` is one model call over the Google listings alone. The scenarios are in `eval/live_scenarios.json`
+and form two datasets: **standard** (7 everyday requests: vegan and non-vegan, 1 to 2 stops, Tempe and Mesa) and
+**stress** (6 harder requests: three stops, a late hour, a high budget, downtown Phoenix with a vegan diet, and two
+impossible requests that should be declined). Each scenario runs 3 times per system (`--repeats`), because model
+output varies between runs. Differences between the full system and a baseline are shown with a 95% bootstrap interval
+over scenarios (each scenario's repeats are averaged first), and are called "better" or "worse" only when the interval
+excludes zero. Every run appends its conditions (model, outing date, scenario count, repeats, git commit) to
+`artifacts/compare_live.conditions.json`. All systems run on the same outing date, which is why `--date` should be fixed
+when a run is resumed on another day. The outing date defaults to the next Friday (`--date` overrides it).
 
 Metric definitions (feasible scenarios unless stated):
 - *hard-constraint satisfaction*: mean share of checks passed per run (structure, budget, dietary, hours, travel,

@@ -4,7 +4,7 @@ Every system sees the same venues, uses the same model and is scored by the same
 differences come from what the system adds. Plans are scored against the evidence the full system collected; a
 baseline that picks a venue nobody checked cannot be verified, which counts against it (unknown never passes).
 
-    python3 eval/compare_live.py --systems full,single_call,react,listing_only --repeats 1
+    python3 eval/compare_live.py --systems full,single_call,react,listing_only --repeats 3
     python3 eval/compare_live.py --summarize-only            # rebuild the tables from a finished run
 
 Output is resumable JSONL (one row per scenario, system and repeat), so an interrupted run continues where it
@@ -15,7 +15,9 @@ import argparse
 import copy
 import json
 import pathlib
+import random
 import statistics
+import subprocess
 import sys
 import time
 from datetime import date, timedelta
@@ -63,7 +65,7 @@ def empty_score():
 
 
 def base_row(scenario, system, repeat):
-    return {"scenario": scenario["name"], "system": system, "repeat": repeat,
+    return {"scenario": scenario["name"], "dataset": scenario.get("dataset", "all"), "system": system, "repeat": repeat,
             "expected_infeasible": bool(scenario.get("expected_infeasible")),
             "vegan_required": bool(scenario["constraints"].get("vegan_required"))}
 
@@ -169,6 +171,7 @@ def run_all(args):
     evidence_file = ROOT / "artifacts" / "private" / "evidence.jsonl"
     finished = done_keys(output)
     outing_date = args.date or next_friday().isoformat()
+    record_conditions(output.with_suffix(".conditions.json"), conditions(args, outing_date, len(scenarios)))
     for original in scenarios:
         scenario = prepare(original, outing_date)
         for repeat in range(args.repeats):
@@ -294,6 +297,105 @@ def markdown(summaries, rows):
     return "\n".join(lines)
 
 
+BOOTSTRAP_DRAWS = 2000
+DIFFERENCE_METRICS = {"score": "hard-constraint score", "valid": "valid-plan rate", "valid_excl_budget": "valid excluding price evidence"}
+
+
+def paired_difference(rows, baseline, key, draws=BOOTSTRAP_DRAWS, seed=0):
+    """Full minus baseline on feasible scenarios, with a 95% bootstrap interval over scenarios.
+
+    Each scenario contributes the mean over its repeats, so repeats of one scenario are not counted as independent.
+    Returns {"mean", "low", "high", "scenarios", "reading"}; the reading is 'better', 'worse' or 'comparable' (the
+    interval includes zero), or 'too few scenarios' below three."""
+    per = {}
+    for row in rows:
+        if row["system"] in {"full", baseline} and not row["expected_infeasible"]:
+            per.setdefault(row["scenario"], {"full": [], baseline: []})[row["system"]].append(float(row[key]))
+    diffs = [mean(v["full"]) - mean(v[baseline]) for v in per.values() if v["full"] and v[baseline]]
+    if not diffs:
+        return {"mean": None, "low": None, "high": None, "scenarios": 0, "reading": "no data"}
+    rng = random.Random(seed)
+    means = sorted(mean(rng.choice(diffs) for _ in diffs) for _ in range(draws))
+    low, high = means[int(draws * .025)], means[int(draws * .975) - 1]
+    reading = ("too few scenarios" if len(diffs) < 3 else "better" if low > 0 else "worse" if high < 0 else "comparable")
+    return {"mean": mean(diffs), "low": low, "high": high, "scenarios": len(diffs), "reading": reading}
+
+
+def split_by_dataset(rows):
+    names = sorted({row.get("dataset", "all") for row in rows})
+    return {name: [row for row in rows if row.get("dataset", "all") == name] for name in names}
+
+
+def dataset_table(rows):
+    """Size of each dataset and how many runs each system actually completed on it."""
+    lines = ["| Dataset | Scenarios | Feasible / impossible | Runs per system | Errors |", "|---|---|---|---|---|"]
+    for name, group in split_by_dataset(rows).items():
+        scenarios = {row["scenario"]: row["expected_infeasible"] for row in group}
+        runs = {system: sum(1 for row in group if row["system"] == system) for system in SYSTEMS if any(r["system"] == system for r in group)}
+        errors = sum("error" in row for row in group)
+        lines.append(f"| {name} | {len(scenarios)} | {sum(not v for v in scenarios.values())} / {sum(scenarios.values())} | "
+                     f"{', '.join(f'{k} {v}' for k, v in runs.items())} | {errors} |")
+    return "\n".join(lines)
+
+
+def difference_table(rows):
+    lines = ["| Dataset | Baseline | Metric | Full minus baseline (95% interval) | Scenarios | Reading |", "|---|---|---|---|---|---|"]
+    for name, group in {**split_by_dataset(rows), "all": rows}.items():
+        for baseline in SYSTEMS:
+            if baseline == "full" or not any(row["system"] == baseline for row in group):
+                continue
+            for key, label in DIFFERENCE_METRICS.items():
+                result = paired_difference(group, baseline, key)
+                span = "n/a" if result["mean"] is None else f"{result['mean']:+.3f} ({result['low']:+.3f} to {result['high']:+.3f})"
+                lines.append(f"| {name} | {baseline} | {label} | {span} | {result['scenarios']} | {result['reading']} |")
+    return "\n".join(lines)
+
+
+def git_state():
+    def run(*cmd):
+        try:
+            return subprocess.run(["git", *cmd], cwd=ROOT, capture_output=True, text=True, timeout=10).stdout.strip()
+        except Exception:
+            return ""
+    return {"commit": run("rev-parse", "--short", "HEAD") or None, "uncommitted_changes": bool(run("status", "--porcelain", "--", "src", "eval", "scripts"))}
+
+
+def conditions(args, outing_date, scenario_count):
+    import os
+    from datetime import datetime, timezone
+    return {"started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "outing_date": outing_date,
+            "provider": os.getenv("LLM_PROVIDER", ""), "model": os.getenv("LLM_MODEL", ""),
+            "scenario_file": args.scenarios, "scenarios": scenario_count, "systems": args.systems.split(","),
+            "repeats": args.repeats, "max_attempts": args.max_attempts, "time_budget_s": args.time_budget, **git_state()}
+
+
+def record_conditions(path, entry):
+    log = json.loads(path.read_text()) if path.exists() else []
+    path.write_text(json.dumps(log + [entry], indent=2), encoding="utf-8")
+
+
+def conditions_table(log):
+    lines = ["| Started (UTC) | Model | Outing date | Scenarios | Repeats | Commit |", "|---|---|---|---|---|---|"]
+    for item in log:
+        lines.append(f"| {item['started_at']} | {item['provider']}/{item['model']} | {item['outing_date']} | {item['scenarios']} | "
+                     f"{item['repeats']} | {item.get('commit') or 'n/a'}{' (uncommitted changes)' if item.get('uncommitted_changes') else ''} |")
+    return "\n".join(lines)
+
+
+def full_report(rows, log=None):
+    parts = []
+    if log:
+        parts += ["## Conditions", "", conditions_table(log), ""]
+    parts += ["## Datasets and sample counts", "", dataset_table(rows), ""]
+    for name, group in split_by_dataset(rows).items():
+        parts += [f"## Dataset: {name}", "", markdown(summarize(group), group), ""]
+    parts += ["## All scenarios", "", markdown(summarize(rows), rows), "",
+              "## Full system compared with each baseline", "",
+              "Scenario-level paired differences (feasible scenarios only; each scenario's repeats are averaged first). "
+              "'comparable' means the interval includes zero, so the data do not show a difference.", "", difference_table(rows)]
+    return "\n".join(parts)
+
+
 def load_rows(path):
     return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
@@ -304,7 +406,7 @@ def main():
     parser.add_argument("--systems", default=",".join(SYSTEMS))
     parser.add_argument("--only", default="", help="comma-separated scenario names")
     parser.add_argument("--limit", type=int, default=0)
-    parser.add_argument("--repeats", type=int, default=1)
+    parser.add_argument("--repeats", type=int, default=3, help="runs per scenario and system (LLM output varies between runs)")
     parser.add_argument("--date", default="", help="outing date YYYY-MM-DD (default: next Friday)")
     parser.add_argument("--max-attempts", type=int, default=3)
     parser.add_argument("--time-budget", type=float, default=120)
@@ -318,9 +420,18 @@ def main():
         run_all(args)
     rows = load_rows(ROOT / args.output)
     summaries = summarize(rows)
-    text = markdown(summaries, rows)
+    conditions_path = (ROOT / args.output).with_suffix(".conditions.json")
+    log = json.loads(conditions_path.read_text()) if conditions_path.exists() else None
+    text = full_report(rows, log)
     (ROOT / args.summary).write_text(text + "\n", encoding="utf-8")
     (ROOT / args.summary).with_suffix(".json").write_text(json.dumps(summaries, indent=2), encoding="utf-8")
+    detail = {"datasets": {name: summarize(group) for name, group in split_by_dataset(rows).items()},
+              "differences": {f"{name}|{baseline}|{key}": paired_difference(group, baseline, key)
+                              for name, group in {**split_by_dataset(rows), "all": rows}.items()
+                              for baseline in SYSTEMS if baseline != "full" and any(r["system"] == baseline for r in group)
+                              for key in DIFFERENCE_METRICS},
+              "conditions": log}
+    (ROOT / args.summary).with_name("compare_live_detail.json").write_text(json.dumps(detail, indent=2), encoding="utf-8")
     print("\n" + text)
 
 

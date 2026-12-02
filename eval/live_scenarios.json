@@ -1,6 +1,7 @@
 [
   {
     "name": "vegan_dinner_after",
+    "dataset": "standard",
     "request": "Plan a night out for 4 friends near ASU Tempe around 7pm. About $40 per person, chill and walkable, one of us is vegan. Dinner plus one spot afterwards.",
     "constraints": {
       "budget_pp": 40,
@@ -22,6 +23,7 @@
   },
   {
     "name": "lively_dinner_drinks",
+    "dataset": "standard",
     "request": "Lively night out for 3 near Mill Ave around 8pm, up to $50 per person, dinner then drinks, walkable.",
     "constraints": {
       "budget_pp": 50,
@@ -43,6 +45,7 @@
   },
   {
     "name": "budget_dinner_dessert",
+    "dataset": "standard",
     "request": "Cheap dinner and dessert for 4 in Tempe at 6pm, no more than $25 each.",
     "constraints": {
       "budget_pp": 25,
@@ -64,6 +67,7 @@
   },
   {
     "name": "vegan_dinner_only",
+    "dataset": "standard",
     "request": "Vegan dinner for 2 near ASU around 7pm, $30 per person.",
     "constraints": {
       "budget_pp": 30,
@@ -84,6 +88,7 @@
   },
   {
     "name": "three_stop_evening",
+    "dataset": "stress",
     "request": "Three-stop evening in Tempe starting at 6pm: dinner, dessert, then a bar. $60 per person, 5 people.",
     "constraints": {
       "budget_pp": 60,
@@ -106,6 +111,7 @@
   },
   {
     "name": "late_dessert_bar",
+    "dataset": "stress",
     "request": "Dessert then a bar around 9pm near Mill Ave, $35 per person, 4 of us.",
     "constraints": {
       "budget_pp": 35,
@@ -127,6 +133,7 @@
   },
   {
     "name": "indian_dinner_dessert",
+    "dataset": "standard",
     "request": "Indian dinner and dessert near ASU at 7pm, $40 each, 4 people.",
     "constraints": {
       "budget_pp": 40,
@@ -149,6 +156,7 @@
   },
   {
     "name": "upscale_dinner_dessert",
+    "dataset": "stress",
     "request": "Special occasion in Scottsdale: a nice dinner and dessert at 7pm for 2, up to $90 per person.",
     "constraints": {
       "budget_pp": 90,
@@ -170,6 +178,7 @@
   },
   {
     "name": "cafe_then_bar_walkable",
+    "dataset": "standard",
     "request": "Coffee then a bar near ASU at 5pm, short walk only, $30 per person, 3 people.",
     "constraints": {
       "budget_pp": 30,
@@ -191,6 +200,7 @@
   },
   {
     "name": "vegan_downtown_phoenix",
+    "dataset": "stress",
     "request": "Vegan dinner then dessert in downtown Phoenix at 7pm, $45 per person, group of 4.",
     "constraints": {
       "budget_pp": 45,
@@ -212,6 +222,7 @@
   },
   {
     "name": "mexican_mesa_dinner_bar",
+    "dataset": "standard",
     "request": "Mexican dinner and then drinks in Mesa around 7pm, $40 per person, 6 people.",
     "constraints": {
       "budget_pp": 40,
@@ -234,6 +245,7 @@
   },
   {
     "name": "impossible_budget",
+    "dataset": "stress",
     "request": "Dinner and dessert for 4 in Tempe at 7pm for $8 per person.",
     "constraints": {
       "budget_pp": 8,
@@ -256,6 +268,7 @@
   },
   {
     "name": "impossible_hour",
+    "dataset": "stress",
     "request": "Vegan dinner then a bar near ASU at 3am, $40 per person.",
     "constraints": {
       "budget_pp": 40,
