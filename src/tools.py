@@ -16,9 +16,12 @@ enrichment tools (web_search / fetch_webpage) — intentionally NOT in the basel
 """
 import json, math, os, pathlib, urllib.request, urllib.parse
 from langchain_core.tools import tool
+import threading
+from runtime import network_timeout, read_response
+from catalog import GT
 
 DATA = pathlib.Path(__file__).resolve().parent.parent / "data"
-_VENUES = json.loads((DATA / "venues.json").read_text())["venues"]
+_VENUES = list(GT.values())
 _WEATHER = json.loads((DATA / "weather_sample.json").read_text())
 try:
     _TRANSIT = json.loads((DATA / "transit_sample.json").read_text())
@@ -31,8 +34,12 @@ def set_live(live: bool):
     _LIVE = live
 
 def _get(url, timeout=40):
-    return json.loads(urllib.request.urlopen(
-        urllib.request.Request(url, headers={"User-Agent": "night-out-curator/0.1"}), timeout=timeout).read())
+    with urllib.request.urlopen(
+            urllib.request.Request(url, headers={"User-Agent": "night-out-curator/0.1"}), timeout=network_timeout(timeout)) as response:
+        body = read_response(response, 5_000_001)
+    if len(body) > 5_000_000:
+        raise ValueError("Provider response too large")
+    return json.loads(body)
 
 def _haversine(a_lat, a_lon, b_lat, b_lon):
     R = 6371000
@@ -158,6 +165,8 @@ def forecast_condition(feels_c, precip_prob, code=None):
 WEATHER_TIMEOUT_S = 5      # the forecast is a nicety; a slow service must never hold up a plan
 FORECAST_TTL_S = 1800      # forecasts for the same hour and place barely move in half an hour
 _FORECASTS = {}
+_FORECAST_LOCK = threading.Lock()
+FORECAST_MAX_ENTRIES = 128
 
 
 def live_weather(date, hour, lat, lon):
@@ -165,9 +174,14 @@ def live_weather(date, hour, lat, lon):
     import datetime as dt
     import time
     cache_key = (str(date), int(hour), round(lat, 1), round(lon, 1))
-    cached = _FORECASTS.get(cache_key)
-    if cached and time.monotonic() - cached[0] < FORECAST_TTL_S:
-        return dict(cached[1])
+    with _FORECAST_LOCK:
+        now = time.monotonic()
+        for key in list(_FORECASTS):
+            if now - _FORECASTS[key][0] >= FORECAST_TTL_S:
+                del _FORECASTS[key]
+        cached = _FORECASTS.get(cache_key)
+        if cached:
+            return dict(cached[1])
     day = dt.date.fromisoformat(str(date))
     today = dt.datetime.now(dt.timezone(dt.timedelta(hours=-7))).date()  # Phoenix has no daylight saving
     if not 0 <= (day - today).days <= 15:
@@ -183,7 +197,10 @@ def live_weather(date, hour, lat, lon):
     result = {"temp_c": temp, "feels_c": feels, "precip_prob": pop, "wind_kmh": hourly["wind_speed_10m"][index],
               "condition": forecast_condition(feels, pop, code), "live": True, "date": day.isoformat(),
               "source": "Open-Meteo live forecast"}
-    _FORECASTS[cache_key] = (time.monotonic(), dict(result))
+    with _FORECAST_LOCK:
+        _FORECASTS[cache_key] = (time.monotonic(), dict(result))
+        while len(_FORECASTS) > FORECAST_MAX_ENTRIES:
+            del _FORECASTS[min(_FORECASTS, key=lambda key: _FORECASTS[key][0])]
     return result
 
 

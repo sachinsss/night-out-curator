@@ -4,7 +4,7 @@ Usage:
     python run_baseline.py --scenario examples/test1.json           # offline (bundled data)
     python run_baseline.py --scenario examples/test1.json --live     # call live free APIs
 
-Requires ONE LLM provider configured in .env (see .env.example):
+Requires ONE LLM provider configured in .env (see .env.template):
     OpenAI (default) | Gemini Flash free tier | local Ollama
 Output is printed and saved to examples/output_<name>.txt
 """

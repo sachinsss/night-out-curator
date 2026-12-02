@@ -6,6 +6,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 
 from discovery import CUISINES, DiscoveryError
+from runtime import network_timeout, check_active, read_response
 from tools import _haversine
 
 PHOENIX = timezone(timedelta(hours=-7))
@@ -19,12 +20,13 @@ def google_request(endpoint, body, fields):
     request = urllib.request.Request(endpoint, data=json.dumps(body).encode(), headers={
         "Content-Type": "application/json", "X-Goog-Api-Key": key, "X-Goog-FieldMask": fields})
     try:
-        with urllib.request.urlopen(request, timeout=25) as response:
-            data = response.read(3_000_001)
+        with urllib.request.urlopen(request, timeout=network_timeout(25)) as response:
+            data = read_response(response, 3_000_001)
         if len(data) > 3_000_000:
             raise DiscoveryError("Google response is too large; narrow the search.")
         return json.loads(data)
     except urllib.error.HTTPError as error:
+        error.close()
         raise DiscoveryError(f"Google returned HTTP {error.code}. Check enabled APIs, demo quotas and key restrictions.") from None
     except (OSError, ValueError):
         raise DiscoveryError("Google request unavailable; no fixture fallback was used.") from None
@@ -91,6 +93,7 @@ def google_discovery(kinds, lat, lon, radius_m=5000, limit=60, cuisine="", area_
                     "locationBias": {"circle": {"center": {"latitude": lat, "longitude": lon}, "radius": radius_m}}}
             if place_type:
                 body.update(includedType=place_type, strictTypeFiltering=True)
+            check_active()
             result = google_request("https://places.googleapis.com/v1/places:searchText", body, PLACE_FIELDS)
             more_possible = more_possible or bool(result.get("nextPageToken"))
             request_count += 1
@@ -243,13 +246,22 @@ def google_transit(origin, destination, departure=None):
 
 def google_best_leg(origin, destination, departure=None, max_walk_m=1200, allow_transit=True):
     """Fastest verified option between two venues: walking, or transit when it is quicker."""
-    walk = google_walk(origin, destination)
+    walk = None
+    try:
+        walk = google_walk(origin, destination)
+    except DiscoveryError:
+        if not allow_transit:
+            raise
     if not allow_transit:
         return walk
     try:
         transit_leg = google_transit(origin, destination, departure)
     except DiscoveryError:
+        if walk is None:
+            raise
         return walk
+    if walk is None:
+        return transit_leg
     candidates = [transit_leg] + ([walk] if walk["distance_m"] <= max_walk_m else [])
     best = min(candidates, key=lambda leg: leg["minutes"])
     best["alternative"] = {"mode": "walk" if best is transit_leg else "transit",

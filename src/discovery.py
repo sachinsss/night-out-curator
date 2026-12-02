@@ -9,6 +9,7 @@ import urllib.request
 from datetime import datetime, timezone
 
 from tools import _haversine
+from runtime import network_timeout, check_active, read_response
 
 AREAS = {"tempe": {"name": "Tempe", "lat": 33.4255, "lon": -111.9400},
          "phoenix": {"name": "Downtown Phoenix", "lat": 33.4484, "lon": -112.0740},
@@ -38,12 +39,13 @@ def request_json(url, data=None):
         "User-Agent": "NightOutCurator-course-prototype/0.3",
         "Content-Type": "application/x-www-form-urlencoded"})
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            body = response.read(5_000_001)
+        with urllib.request.urlopen(request, timeout=network_timeout(30)) as response:
+            body = read_response(response, 5_000_001)
         if len(body) > 5_000_000:
             raise DiscoveryError("Venue response too large; narrow the search area.")
         return json.loads(body)
     except urllib.error.HTTPError as error:
+        error.close()
         raise DiscoveryError(f"Venue service returned HTTP {error.code}; try a smaller area or retry later.") from None
     except (OSError, ValueError):
         raise DiscoveryError("Venue service unavailable; retry later. No fixture fallback was used.") from None
@@ -130,6 +132,7 @@ def discover_venues(kinds, lat, lon, radius_m=5000, limit=60, cuisine=""):
     response = None
     endpoint = None
     for endpoint in endpoints:
+        check_active()
         try:
             response = request_json(endpoint, data)
             break
