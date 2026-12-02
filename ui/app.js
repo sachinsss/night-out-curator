@@ -249,7 +249,7 @@ function renderResult(result) {
     const failed = Object.entries(result.report?.checks || {}).filter(([,passed]) => !passed).map(([name]) => labels[name] || name);
     const why = result.explanation;
     byId('caveats').textContent = why
-      ? `${why.headline} ${why.reasons.join(' ')} ${why.next_steps.join(' ')}${['tentative', 'unavailable'].includes(why.kind) ? '' : ' Last candidates are not recommendations.'}`
+      ? `${why.headline} ${why.reasons.join(' ')} ${why.next_steps.join(' ')}${['tentative', 'unavailable'].includes(why.kind) || result.plan_withheld ? '' : ' Last candidates are not recommendations.'}`
       : `Could not verify: ${failed.join(', ') || 'a complete plan'}. Missing evidence or failed constraints prevented approval. Last candidates are not recommendations.`;
   }
   if(provisional && !result.explanation) {

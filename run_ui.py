@@ -17,7 +17,7 @@ ROOT = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "src"))
 load_dotenv(ROOT / ".env")
 from multi_agent import MultiAgentRunner, merge_discoveries
-from explain import request_mismatches
+from explain import request_mismatches, withhold_weak_plan
 from discovery import AREAS, DiscoveryError, discover_venues, requested_cuisine
 from tools import search_venues
 from google_maps import PHOENIX, google_discovery
@@ -70,6 +70,7 @@ def run_request(payload, on_progress=None):
     if result.get("failure_reason") == "time_budget_exhausted":
         raise TimeoutError(result["failure_detail"])
     result["display_source"] = "New run"
+    withhold_weak_plan(result)
     if cacheable:
         RESULT_CACHE.put(key, result)
     return result

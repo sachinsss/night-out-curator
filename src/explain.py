@@ -111,6 +111,23 @@ QUOTA_DETAIL = ("The AI model refused the requests because its rate limit or quo
                 "This is not a problem with your request.")
 
 
+def mostly_failed(result):
+    """True when the run ended unresolved and more than half of its checks failed: such a plan is not worth showing."""
+    if result.get("status") != "unresolved":
+        return False
+    checks = (result.get("report") or {}).get("checks", {})
+    return bool(checks) and sum(not passed for passed in checks.values()) * 2 > len(checks)
+
+
+def withhold_weak_plan(result):
+    """UI-side only: drop the stops of a mostly failed plan so the page shows the reasons and no itinerary."""
+    if mostly_failed(result) and (result.get("plan") or {}).get("stops"):
+        result["plan_withheld"] = len(result["plan"]["stops"])
+        result["plan"] = {**result["plan"], "stops": [], "legs": []}
+        result["claims"], result["claim_summary"] = [], None
+    return result
+
+
 def explain_result(result):
     """Short plain-language account of a run: {"kind", "headline", "reasons", "next_steps"} or None when valid."""
     status = result.get("status")
@@ -132,6 +149,7 @@ def explain_result(result):
         return {"kind": "impossible", "headline": headline, "reasons": [detail] if detail else [], "next_steps": steps}
     checks = (result.get("report") or {}).get("checks", {})
     failed = [CHECK_REASONS.get(name, name) for name, passed in checks.items() if not passed]
-    return {"kind": "unresolved", "headline": "No plan passed every check.",
+    headline = "Too many checks failed to show a plan." if mostly_failed(result) else "No plan passed every check."
+    return {"kind": "unresolved", "headline": headline,
             "reasons": [f"Not met: {item}." for item in failed] or ["The planner did not return a complete plan."],
             "next_steps": ["Relax a limit (budget, walking distance, start time) or change the area, then try again."]}
