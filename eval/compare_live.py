@@ -182,7 +182,7 @@ def run_all(args):
             try:
                 reference, shown = run_full(scenario, full_row, args.max_attempts, args.time_budget)
             except Exception as error:
-                full_row.update(error=type(error).__name__, presented=False, latency_seconds=0.0, cost_usd=0.0, **empty_score())
+                full_row.update(error=type(error).__name__, status="error", detail=str(error)[:300], presented=False, latency_seconds=0.0, cost_usd=0.0, **empty_score())
                 reference, shown = None, {"stops": []}
             if "full" in systems and (scenario["name"], "full", repeat) not in finished:
                 append(output, full_row)
@@ -196,7 +196,7 @@ def run_all(args):
                 print(f"[{scenario['name']} #{repeat}] {system} ...", flush=True)
                 row = base_row(scenario, system, repeat)
                 if reference is None:
-                    row.update(error="ReferenceRunFailed", presented=False, latency_seconds=0.0, cost_usd=0.0, **empty_score())
+                    row.update(error="ReferenceRunFailed", status="error", presented=False, latency_seconds=0.0, cost_usd=0.0, **empty_score())
                     append(output, row)
                     continue
                 try:
@@ -205,7 +205,7 @@ def run_all(args):
                     for item in evidence_rows(plan, scenario["constraints"], scoring_facts, scenario["name"], system):
                         append(evidence_file, item)
                 except Exception as error:
-                    row.update(error=type(error).__name__, presented=False, latency_seconds=0.0, cost_usd=0.0, **empty_score())
+                    row.update(error=type(error).__name__, status="error", detail=str(error)[:300], presented=False, latency_seconds=0.0, cost_usd=0.0, **empty_score())
                 append(output, row)
 
 
@@ -243,7 +243,7 @@ def summarize(rows):
             "valid_plan_rate": mean(row["valid"] for row in feasible),
             "valid_excluding_price_rate": mean(row["valid_excl_budget"] for row in feasible),
             "per_check_pass_rate": checks,
-            "tentative_rate": mean(row["status"] == "provisional" for row in feasible),
+            "tentative_rate": mean(row.get("status") == "provisional" for row in feasible),
             "no_plan_rate": mean(not row.get("presented") for row in feasible),
             "infeasible_abstention_rate": mean(not row.get("presented") for row in infeasible),
             "dietary_check_pass_rate": mean(bool(row["checks"].get("dietary")) for row in vegan),

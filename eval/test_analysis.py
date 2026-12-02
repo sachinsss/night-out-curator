@@ -168,3 +168,16 @@ class ReportSectionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ErrorRowTests(unittest.TestCase):
+    def test_summary_survives_rows_from_failed_runs(self):
+        from eval.compare_live import summarize
+        failed = row("a", "full", 0.0, presented=False)
+        del failed["status"]
+        failed.update(error="TimeoutError")
+        rows = [failed, row("b", "full", 1.0)]
+        summary = summarize(rows)["full"]
+        self.assertEqual((summary["runs"], summary["errors"]), (2, 1))
+        self.assertAlmostEqual(summary["tentative_rate"], 0.0)
+        self.assertIn("full", full_report(rows))
