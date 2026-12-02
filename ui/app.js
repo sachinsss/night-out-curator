@@ -16,6 +16,20 @@ const rides = (leg) => (leg.steps || []).filter(step => step.mode !== 'walk');
 const rideLabel = (step) => `${modeNames[step.mode] || 'Bus'} ${step.line}`;
 let mapsEmbedKey = '', activeHop = 0;
 
+const CLAIM_NAMES = {diet:'Diet', price:'Price', hours:'Hours', travel:'Travel to next stop', budget:'Budget'};
+const CLAIM_STATUS = {evidenced:['Evidenced', 'check'], flagged:['Flagged: please confirm', 'info'], unsupported:['Unsupported', 'x']};
+function renderEvidence(claims, index) {
+  const rows = (claims || []).filter(item => item.stop === index);
+  if (!rows.length) return '';
+  const good = rows.filter(item => item.status === 'evidenced').length;
+  const items = rows.map(item => {
+    const [label, symbol] = CLAIM_STATUS[item.status] || [item.status, 'x'];
+    const link = /^https:\/\//.test(item.url || '') ? ` <a href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">Source ${icon('external-link')}</a>` : '';
+    return `<li class="claim ${escapeHtml(item.status)}"><span class="claim-tag">${icon(symbol)}${escapeHtml(CLAIM_NAMES[item.claim] || item.claim)}: ${escapeHtml(label)}</span><span class="claim-detail">${escapeHtml(item.detail || '')}${link}</span></li>`;
+  }).join('');
+  return `<details class="evidence"><summary>Evidence: ${good} of ${rows.length} claims verified</summary><ul>${items}</ul></details>`;
+}
+
 function renderHop(leg) {
   if (!leg || leg.minutes == null) return `<div class="hop">${icon('footprints')}<span>Route unconfirmed <small>${escapeHtml(leg?.source || 'estimate')}</small></span></div>`;
   if (leg.mode === 'transit' && rides(leg).length) {
@@ -101,14 +115,23 @@ byId('walk').addEventListener('input', () => { byId('walk-label').textContent = 
 document.querySelectorAll('input[name=mode]').forEach((input) => input.addEventListener('change', () => { byId('billing-note').textContent = input.value === 'mock' ? 'Deterministic test mode. No LLM calls.' : 'Real model calls may incur AWS charges.'; if(input.value === 'mock') byId('data-mode').value = 'fixture'; }));
 for (const field of ['search-area','search-radius']) byId(field).addEventListener('change', () => { byId('area-summary').innerHTML = `${escapeHtml(byId('search-area').selectedOptions[0].textContent)}<small>${Number(byId('search-radius').value) / 1000} km search radius</small>`; });
 
+let confirmMismatch = false;
+byId('plan-form').addEventListener('input', () => { confirmMismatch = false; });
+byId('request').addEventListener('input', () => { const t = byId('request').value.toLowerCase(); if (/\bvegan\b/.test(t) && !/\b(no|not|non)[- ]vegan\b/.test(t)) byId('vegan').checked = true; });
+if (/\bvegan\b/i.test(byId('request').value)) byId('vegan').checked = true;
+
 function formPayload() {
-  return {request:byId('request').value,cuisine:byId('cuisine').value,venue_provider:byId('venue-provider').value,outing_date:byId('outing-date').value,stop_types:[...requestedStops],budget_pp:Number(byId('budget').value),party_size:Number(byId('party').value),target_hour:Number(byId('hour').value),max_walk_m:Number(byId('walk').value),allow_transit:byId('transit').checked,mood:byId('mood').value,vegan_required:byId('vegan').checked,mock:document.querySelector('input[name=mode]:checked').value === 'mock',max_attempts:Number(byId('attempts').value),data_mode:byId('data-mode').value,search_area:byId('search-area').value,radius_m:Number(byId('search-radius').value),candidate_limit:Number(byId('candidate-limit').value)};
+  return {confirm_mismatch:confirmMismatch,request:byId('request').value,cuisine:byId('cuisine').value,venue_provider:byId('venue-provider').value,outing_date:byId('outing-date').value,stop_types:[...requestedStops],budget_pp:Number(byId('budget').value),party_size:Number(byId('party').value),target_hour:Number(byId('hour').value),max_walk_m:Number(byId('walk').value),allow_transit:byId('transit').checked,mood:byId('mood').value,vegan_required:byId('vegan').checked,fresh:byId('fresh').checked,mock:document.querySelector('input[name=mode]:checked').value === 'mock',max_attempts:Number(byId('attempts').value),data_mode:byId('data-mode').value,search_area:byId('search-area').value,radius_m:Number(byId('search-radius').value),candidate_limit:Number(byId('candidate-limit').value)};
 }
 
 async function readRunResponse(response) {
   if (!response.ok || !response.headers.get('content-type')?.includes('application/x-ndjson')) {
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error || 'Request failed.');
+    if (!response.ok) {
+      const failure = new Error(data.error || 'Request failed.');
+      failure.mismatches = data.mismatches;
+      throw failure;
+    }
     return data;
   }
   const reader = response.body.getReader();
@@ -196,36 +219,49 @@ function renderResult(result) {
   const stops = result.plan?.stops || [];
   const live = result.data_mode === 'live';
   byId('result-title').textContent = valid || provisional ? `${provisional ? 'Tentative evening' : 'An evening'} in ${result.scenario?.constraints?.area?.name || 'Tempe'}.` : 'No verified itinerary.';
-  byId('run-status').textContent = `${result.display_source || 'Run'} / ${live ? 'Live data' : 'Fixtures'} / ${metrics.mode === 'llm' ? 'Real LLM' : 'Mock'}`;
+  byId('run-status').textContent = `${result.display_source || 'Run'}${result.cache_age_s == null ? '' : ` (${Math.max(1, Math.round(result.cache_age_s / 60))} min old)`} / ${live ? 'Live data' : 'Fixtures'} / ${metrics.mode === 'llm' ? 'Real LLM' : 'Mock'}`;
   byId('run-status').className = `run-status ${valid ? 'success' : ''}`;
   const total = result.report?.details?.total_pp;
   const estimatedRange = result.report?.details?.estimated_range_pp;
+  const estimatedMenu = result.report?.details?.estimated_total_pp;
   byId('summary').hidden = false;
-  byId('summary').innerHTML = [[total == null ? estimatedRange ? `$${estimatedRange.low}-${estimatedRange.high}` : 'Unknown' : `$${Number(total).toLocaleString('en-US', {maximumFractionDigits:2})}`, provisional ? 'Price guidance / person' : 'Estimated / person'], [stops.length, 'Stops'], [`${Number(metrics.latency_seconds || 0).toFixed(1)}s`, 'Run time'], [metrics.llm_calls || 0, 'LLM calls']].map(([value, label]) => `<div class="stat"><strong>${escapeHtml(value)}</strong><span>${label}</span></div>`).join('');
+  byId('summary').innerHTML = [[total == null ? estimatedMenu != null ? `~$${Number(estimatedMenu).toLocaleString('en-US', {maximumFractionDigits:2})}` : estimatedRange ? `$${estimatedRange.low}-${estimatedRange.high}` : 'Unknown' : `$${Number(total).toLocaleString('en-US', {maximumFractionDigits:2})}`, provisional ? (total == null && estimatedMenu != null ? 'Menu-price estimate / person' : 'Price guidance / person') : 'Estimated / person'], [stops.length, 'Stops'], [result.attempts ?? '-', 'Plan attempts'], [`${Number(metrics.latency_seconds || 0).toFixed(1)}s`, 'Run time'], [metrics.llm_calls || 0, 'LLM calls']].map(([value, label]) => `<div class="stat"><strong>${escapeHtml(value)}</strong><span>${label}</span></div>`).join('');
   const labels = {structure:'Stops',budget:'Budget',dietary:'Diet',hours:'Hours',travel:'Travel'};
-  byId('checks').innerHTML = Object.entries(result.report?.checks || {}).map(([key, passed]) => `<span class="check ${passed ? '' : 'fail'}">${icon(passed ? 'check' : 'x')}${labels[key] || escapeHtml(key)}</span>`).join('');
+  byId('checks').innerHTML = Object.entries(result.report?.checks || {}).map(([key, passed]) => `<span class="check ${passed ? '' : 'fail'}">${icon(passed ? 'check' : 'x')}${labels[key] || escapeHtml(key)}</span>`).join('')
+  const cs = result.claim_summary;
+  if (cs && cs.total) byId('checks').innerHTML += `<span class="check ${cs.unsupported ? 'fail' : ''}">${cs.evidenced} evidenced / ${cs.flagged} flagged / ${cs.unsupported} unsupported claims</span>`;
   byId('stops-output').innerHTML = stops.length ? stops.map((stop, index) => {
     const venue = facts[stop.venue_id] || {};
     const kind = result.scenario?.constraints?.stop_types?.[index] || (index ? 'after' : 'dinner');
     const price = venue.price_per_person == null ? guidance(venue) : `$${venue.price_per_person} / person`;
     const close = venue.provider === 'google' ? result.report?.checks?.hours ? 'Listed hours pass requested date/time' : 'Hours could not be verified' : venue.close_hour == null ? 'Hours unconfirmed' : `Closes ${formatHour(venue.close_hour)}`;
+    const arrival = result.report?.details?.arrival_hours?.[index];
+    const arrive = arrival == null ? '' : `Arrive about ${formatHour(arrival)}`;
     const url = /^https:\/\//.test(venue.website || '') ? venue.website : null;
-    const card = `<article class="stop-card"><span class="stop-badge">${index + 1}</span><div class="stop-label">${escapeHtml(valid || provisional ? stopKinds[kind] || kind : 'Last candidate')}</div><h3>${escapeHtml(venue.name || stop.venue_id)}</h3><div class="venue-meta"><strong>${escapeHtml(price)}</strong><span>${escapeHtml(venue.cuisine || '')}</span></div><div class="venue-meta"><span>${escapeHtml(close)}</span><span>${venue.vegan === true ? 'Vegan options' : venue.vegan === false ? 'Not vegan verified' : 'Diet unconfirmed'}</span></div><div class="venue-footer"><span>${venue.provider === 'google' ? googleAttribution : live ? 'Provider listing / page extraction' : 'Annotated fixture evidence'}</span>${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">Website ${icon('external-link')}</a>` : ''}</div></article>`;
+    const card = `<article class="stop-card"><span class="stop-badge">${index + 1}</span><div class="stop-label">${escapeHtml(valid || provisional ? stopKinds[kind] || kind : 'Last candidate')}</div><h3>${escapeHtml(venue.name || stop.venue_id)}</h3><div class="venue-meta"><strong>${escapeHtml(price)}</strong><span>${escapeHtml(venue.cuisine || '')}</span></div><div class="venue-meta"><span>${escapeHtml(arrive ? arrive + ' · ' + close : close)}</span><span>${venue.vegan === true ? 'Vegan options' : venue.vegan === false ? 'Not vegan verified' : 'Diet unconfirmed'}</span></div><div class="venue-footer"><span>${venue.provider === 'google' ? googleAttribution : live ? 'Provider listing / page extraction' : 'Annotated fixture evidence'}</span>${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">Website ${icon('external-link')}</a>` : ''}</div>${renderEvidence(result.claims, index)}</article>`;
     const leg = result.plan.legs?.[index];
     const hop = index < stops.length - 1 ? renderHop(leg) : '';
     return card + hop;
   }).join('') : '<div class="empty-state">No verified stops returned.</div>';
   byId('caveats').hidden = false;
-  byId('caveats').textContent = valid ? `${live ? 'Live listings and extracted website facts' : 'Annotated fixture data'}; fixed arrival intervals and straight-line travel. Current availability and party capacity are not independently verified.` : 'The planning budget was exhausted or evidence was insufficient. Last candidates are not recommendations.';
+  byId('caveats').textContent = valid ? `${live ? 'Live listings and extracted website facts' : 'Annotated fixture data'}; arrival times follow your start time, about 2 hours at each stop and the travel time between stops. Current availability and party capacity are not independently verified.` : 'The planning budget was exhausted or evidence was insufficient. Last candidates are not recommendations.';
   if (!valid) {
     const failed = Object.entries(result.report?.checks || {}).filter(([,passed]) => !passed).map(([name]) => labels[name] || name);
-    byId('caveats').textContent = `Could not verify: ${failed.join(', ') || 'a complete plan'}. Missing evidence or failed constraints prevented approval. Last candidates are not recommendations.`;
+    const why = result.explanation;
+    byId('caveats').textContent = why
+      ? `${why.headline} ${why.reasons.join(' ')} ${why.next_steps.join(' ')}${why.kind === 'tentative' ? '' : ' Last candidates are not recommendations.'}`
+      : `Could not verify: ${failed.join(', ') || 'a complete plan'}. Missing evidence or failed constraints prevented approval. Last candidates are not recommendations.`;
   }
-  if(provisional) byId('caveats').textContent = 'Provisional plan: price guidance fits the maximum, but the exact meal bill is not verified. Tax, tip, selected dishes and availability may change the total.';
+  if(provisional && !result.explanation) {
+    const notes = (result.uncertain || []).map(item => `${facts[item.venue_id]?.name || item.venue_id}: ${item.note}`);
+    byId('caveats').textContent = `Tentative plan. Not verified: ${notes.length ? notes.join(' ') : 'the exact meal bill.'} Tax, tip, selected dishes and availability may change the total.`;
+  }
   document.querySelector('.source-note span').textContent = live ? 'Live provider listings; website facts may be incomplete' : 'Bundled annotated venue snapshot';
   if(result.candidates) renderCatalog({venues:result.candidates,provider:result.restricted_content ? 'google' : undefined,source:live ? result.candidates[0]?.source || 'Live provider' : 'Fixture catalog',area:result.scenario?.constraints?.area,returned_count:result.candidates.length,coverage_note:live ? 'Bounded discovery results; not exhaustive.' : 'Archived annotations, not verified live data.'});
   const conditions = result.weather || {};
-  byId('weather').innerHTML = `${icon(conditions.condition === 'rain' ? 'cloud-rain' : 'sun')}<span>${conditions.temp_c ?? '?'} C / ${escapeHtml(conditions.condition || 'Unknown')}<br><small>Bundled weather sample</small></span>`;
+  const feelsF = conditions.temp_c == null ? null : Math.round(conditions.temp_c * 9 / 5 + 32);
+  const weatherIcon = conditions.condition === 'rain' ? 'cloud-rain' : 'sun';
+  byId('weather').innerHTML = `${icon(weatherIcon)}<span>${conditions.temp_c ?? '?'} C${feelsF === null ? '' : ` / ${feelsF} F`} / ${escapeHtml(conditions.condition || 'Unknown')}<br><small>${escapeHtml(conditions.source || 'Weather unavailable')}${conditions.note ? ' - ' + escapeHtml(conditions.note) : ''}</small></span>`;
   byId('event-count').textContent = (result.trace || []).length;
   byId('activity-output').className = '';
   byId('activity-output').innerHTML = (result.trace || []).map((event, index) => `<details class="activity-event"><summary><span class="event-index">${String(index + 1).padStart(2, '0')}</span><strong>${escapeHtml(event.node[0].toUpperCase() + event.node.slice(1))}</strong><span class="event-description">${escapeHtml(eventDescription(event))}</span></summary><pre>${escapeHtml(JSON.stringify(event.observation, null, 2))}</pre></details>`).join('');
@@ -276,9 +312,15 @@ byId('plan-form').addEventListener('submit', async (event) => {
     showView('plan');
     if (window.innerWidth < 720) byId('result-title').scrollIntoView({behavior:'smooth',block:'start'});
   } catch (error) {
-    byId('error-banner').textContent = error.name === 'AbortError' ? 'No completed response within three minutes. Try a narrower search or fewer stops.' : error.message;
+    if (error.mismatches?.length) {
+      confirmMismatch = true;
+      byId('error-banner').textContent = `${error.message} ${error.mismatches.map((item) => item.message).join(' ')}`;
+      byId('run-status').textContent = 'Check your request';
+    } else {
+      byId('error-banner').textContent = error.name === 'AbortError' ? 'No completed response within three minutes. Try a narrower search or fewer stops.' : error.message;
+      byId('run-status').textContent = 'Run failed';
+    }
     byId('error-banner').hidden = false;
-    byId('run-status').textContent = 'Run failed';
   } finally {
     clearInterval(timer);
     clearTimeout(requestTimeout);

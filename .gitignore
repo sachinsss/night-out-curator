@@ -8,3 +8,6 @@ data/gtfs/
 # proposal doc (submitted to Canvas, not part of the code repo)
 CSE598_Capstone_Proposal_NightOutCurator.docx
 *.pdf
+
+# names of Google places for human raters: local only, never commit or share
+artifacts/private/

@@ -72,7 +72,7 @@ def normalize_place(place, kind, cuisine, retrieved):
             "verification": "Google listing; price guidance is not a menu quote; vegan suitability not confirmed"}
 
 
-def google_discovery(kinds, lat, lon, radius_m=5000, limit=60, cuisine="", area_name="Tempe"):
+def google_discovery(kinds, lat, lon, radius_m=5000, limit=60, cuisine="", area_name="Tempe", vegan=False):
     if cuisine and cuisine not in CUISINES:
         raise ValueError("Unsupported cuisine")
     mapping = {"dinner": (f"{cuisine} restaurants", "restaurant"), "dessert": ("dessert places", ""),
@@ -85,21 +85,25 @@ def google_discovery(kinds, lat, lon, radius_m=5000, limit=60, cuisine="", area_
     more_possible = False
     for kind in dict.fromkeys(kinds):
         text, place_type = mapping[kind]
-        body = {"textQuery": f"{text.strip()} in {area_name}, Arizona", "pageSize": min(20, limit),
-                "locationBias": {"circle": {"center": {"latitude": lat, "longitude": lon}, "radius": radius_m}}}
-        if place_type:
-            body.update(includedType=place_type, strictTypeFiltering=True)
-        result = google_request("https://places.googleapis.com/v1/places:searchText", body, PLACE_FIELDS)
-        more_possible = more_possible or bool(result.get("nextPageToken"))
-        request_count += 1
-        for place in result.get("places", []):
-            venue = normalize_place(place, kind, cuisine, retrieved)
-            if not venue:
-                continue
-            distance = _haversine(lat, lon, venue["lat"], venue["lon"])
-            if distance <= radius_m:
-                venue["distance_m"] = round(distance)
-                venues.setdefault(venue["id"], venue)
+        # a vegan diet needs menu evidence, which diet-focused listings are likelier to have, so search for them too
+        for query in ([text.strip(), f"vegan friendly {text.strip()}"] if vegan else [text.strip()]):
+            body = {"textQuery": f"{query} in {area_name}, Arizona", "pageSize": min(20, limit),
+                    "locationBias": {"circle": {"center": {"latitude": lat, "longitude": lon}, "radius": radius_m}}}
+            if place_type:
+                body.update(includedType=place_type, strictTypeFiltering=True)
+            result = google_request("https://places.googleapis.com/v1/places:searchText", body, PLACE_FIELDS)
+            more_possible = more_possible or bool(result.get("nextPageToken"))
+            request_count += 1
+            for place in result.get("places", []):
+                venue = normalize_place(place, kind, cuisine, retrieved)
+                if not venue:
+                    continue
+                distance = _haversine(lat, lon, venue["lat"], venue["lon"])
+                if distance <= radius_m:
+                    venue["distance_m"] = round(distance)
+                    venues.setdefault(venue["id"], venue)
+                    if vegan and query != text.strip():
+                        venues[venue["id"]]["diet_search_hit"] = True
     values = sorted(venues.values(), key=lambda venue: venue["distance_m"])
     return {"venues": values[:limit], "source": "Google Maps", "provider": "google",
             "retrieved_at": retrieved, "returned_count": min(len(values), limit), "matching_count": None,
